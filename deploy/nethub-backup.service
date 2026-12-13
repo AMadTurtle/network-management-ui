@@ -1,0 +1,13 @@
+[Unit]
+Description=NetHub database backup
+
+[Service]
+Type=oneshot
+User=@USER@
+Group=@USER@
+EnvironmentFile=@ETC_DIR@/nethub.env
+WorkingDirectory=@APP_DIR@/app
+ExecStart=@APP_DIR@/venv/bin/python -m nethub.cli backup-db --keep 14
+ProtectSystem=strict
+ReadWritePaths=@DATA_DIR@
+PrivateTmp=yes

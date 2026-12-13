@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Day-to-day management helper for NetHub.
+set -euo pipefail
+APP_DIR="@APP_DIR@"; ETC_DIR="@ETC_DIR@"; USER_="@USER@"
+cli() {
+  runuser -u "$USER_" -- bash -c 'cd "$1" && set -a && . "$2" && set +a && shift 2 && exec "$@"' _ \
+    "$APP_DIR/app" "$ETC_DIR/nethub.env" "$APP_DIR/venv/bin/python" -m nethub.cli "$@"
+}
+case "${1:-help}" in
+  status)  systemctl --no-pager status nethub-web 'nethub-poller@*' nginx 2>/dev/null | grep -E '^(●|○|×)|Active:' ;;
+  logs)    journalctl -u nethub-web -u 'nethub-poller@*' -f -n 100 ;;
+  restart) systemctl restart nethub-web 'nethub-poller@*' ;;
+  passwd)  [[ $# -ge 2 ]] || { echo "usage: nethubctl passwd USER"; exit 1; }; cli set-password "$2" ;;
+  adduser) [[ $# -ge 2 ]] || { echo "usage: nethubctl adduser USER [admin|viewer]"; exit 1; }; cli create-user "$2" --role "${3:-viewer}" ;;
+  backup)  cli backup-db ;;
+  shards)
+    n="${2:-}"; [[ "$n" =~ ^[0-9]+$ && "$n" -ge 1 && "$n" -le 64 ]] || { echo "usage: nethubctl shards N   (1-64 poller processes)"; exit 1; }
+    sed -i "s/^NETHUB_SHARDS=.*/NETHUB_SHARDS=$n/" "$ETC_DIR/nethub.env"
+    for u in $(systemctl list-units --all --plain --no-legend 'nethub-poller@*' | awk '{print $1}'); do systemctl disable --now "$u" >/dev/null 2>&1 || true; done
+    for ((i = 0; i < n; i++)); do systemctl enable --now "nethub-poller@$i" >/dev/null; done
+    echo "running $n poller process(es)";;
+  *) cat <<USAGE
+nethubctl status | logs | restart | backup
+nethubctl passwd USER            reset a user's password
+nethubctl adduser USER [role]    role: admin | viewer (default viewer)
+nethubctl shards N               run N poller processes (devices are split between them)
+USAGE
+  ;;
+esac

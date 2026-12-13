@@ -1,0 +1,30 @@
+[Unit]
+Description=NetHub web UI and API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=@USER@
+Group=@USER@
+EnvironmentFile=@ETC_DIR@/nethub.env
+WorkingDirectory=@APP_DIR@/app
+ExecStart=@APP_DIR@/venv/bin/gunicorn --workers ${NETHUB_WEB_WORKERS} --threads 4 --timeout 180 --bind ${NETHUB_BIND} --access-logfile - nethub.wsgi:app
+Restart=on-failure
+RestartSec=3
+# hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ReadWritePaths=@DATA_DIR@
+AmbientCapabilities=CAP_NET_RAW @BIND_CAP@
+CapabilityBoundingSet=CAP_NET_RAW @BIND_CAP@
+
+[Install]
+WantedBy=multi-user.target

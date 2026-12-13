@@ -1,0 +1,97 @@
+# NetHub
+
+Central monitoring and configuration for mixed-vendor networks: Ubiquiti, Delta, Quanta, Netgear, OpenWrt and Cisco.
+
+## What it does
+
+| | |
+|---|---|
+| **Monitor** | Up/down (ICMP, then SNMP, then TCP), latency, uptime, per-port link state, throughput, errors and discards. Alerts on device down, link flaps, error bursts, reboots, config changes. |
+| **Configure** | Jinja2 templates rendered per device (device + group + extra variables) and pushed to many devices at once. **Dry-run is the default.** Every real push first takes a backup, then records a job. |
+| **Back up** | Scheduled and on-demand running-config backups, stored only when changed, with diffs. |
+| **Discover** | Scan a subnet; with SNMP credentials the platform is guessed from sysDescr/sysObjectID. |
+| **Integrate** | REST API with bearer tokens; Prometheus endpoint at `/metrics`. |
+
+## VLANs, active connections, SNMP pages
+
+* **VLANs**: VLAN IDs, names and tagged/untagged ports per device, read over SNMP (Q-BRIDGE-MIB; Cisco VTP names as fallback) every 15 min. Flags a VLAN ID that has different names on different switches. Creating or changing VLANs is done with templates (a sample is included).
+* **Connections**: one row per client MAC. Sources: switch MAC tables (BRIDGE/Q-BRIDGE), router/firewall ARP caches (gives the IP), UniFi controller (wireless + wired clients, hostnames), OpenWrt/EdgeOS ARP and DHCP leases. A client is shown on the *edge* port that has learned the fewest MACs, so trunk ports do not hide where a device really is; MACs seen only on a port with 24+ MACs are marked "uplink". Collected every 5 min. CSV export included.
+* **SNMP**: which credential each device uses, live test, sysName/location/contact as reported by the device, bulk credential assignment. Secrets are never displayed.
+
+Limits: Cisco IOS keeps per-VLAN MAC tables behind community-string indexing (`community@vlan`), which is not read, so Cisco switches may show few or no wired clients through SNMP alone; the ARP cache of the Cisco router/L3 switch still supplies IP-to-MAC. Switches that do not implement the bridge MIBs return no VLAN/client data and the page says why.
+
+## Adopting devices and enabling SNMP
+
+Select devices on the SNMP page, the Discovery page or a device page and choose **Enable SNMP...**. NetHub logs in over SSH,
+enables SNMP (v2c everywhere; v3 on Cisco-style CLIs), checks that the device answers, then saves an encrypted credential
+and starts monitoring. A blank community generates a random one, shown once. Dry run is the default and shows the exact commands
+with secrets masked. Anything not verified saves nothing. Every real run takes a config backup first.
+
+- Supported: Cisco IOS, Delta CLI, Quanta, Netgear, EdgeSwitch, EdgeOS, OpenWrt (installs `snmpd`, so it needs internet access).
+- Unknown CLI dialect? Set the device var `cli_snmp_lines` to override the commands.
+- UniFi has no SNMP adopt path; enable SNMP in the controller.
+
+## Platform support (read this)
+
+NetHub talks to devices with SNMP (net-snmp tools) and SSH (paramiko). The driver for each platform is a small Python class; these are **best-effort and need a smoke test against your real firmware**:
+
+| Driver | Monitor | Backup / push | Notes |
+|---|---|---|---|
+| `cisco_ios` | SNMP | SSH CLI | IOS / IOS-XE / NX-OS style prompts |
+| `delta_cli` | SNMP | SSH CLI | Assumes Cisco-like CLI (DVS/DMS) |
+| `quanta_cli` | SNMP | SSH CLI | QuantaMesh (FASTPATH/ICOS-style) |
+| `netgear_cli` | SNMP | SSH CLI | M-series. Web-only "Smart" switches: SNMP monitoring only (use a credential without username) |
+| `ubiquiti_edgeswitch` | SNMP | SSH CLI | |
+| `ubiquiti_edgeos` | SNMP or `/proc/net/dev` | SSH (vbash) | EdgeRouter |
+| `ubiquiti_unifi` | controller API | settings backup; import adopted devices | no push, by design |
+| `openwrt_ssh` | SSH or SNMP | `uci export` / `uci batch` | |
+| `snmp`, `generic` | SNMP / ping | - | anything else |
+
+Command differences between firmware versions are handled per device without code. Put overrides in the device's **Variables**:
+`{"cli_show_config": "show running-config all", "cli_save_cmd": "copy running-config startup-config", "cli_paging": ["terminal length 0"]}`
+
+## Adding a platform (no rebuild)
+
+Drop a file into `/var/lib/nethub/plugins/` and `nethubctl restart`:
+
+```python
+from nethub.drivers import register
+from nethub.drivers.cli import CliDriver
+
+@register
+class AcmeSwitch(CliDriver):
+    key, vendor, label = "acme_os", "Acme", "Acme OS switch"
+    hints = ("acme",)                       # sysDescr substrings used by Discovery
+    show_config = "display current-configuration"
+    config_enter, config_exit = ["system-view"], ["return"]
+    save_cmd = "save force"
+```
+Override `identify()`, `interfaces()`, `get_config()`, `push()` or `check()` for non-CLI platforms.
+
+## Scaling
+
+* Polling runs in a separate process from the web UI. `nethubctl shards N` starts N poller processes; each owns devices with `id % N == i`. Each uses a thread pool (Settings -> Polling -> threads).
+* Per poll an SNMP device costs one `snmpbulkwalk`. One process with 32 threads comfortably handles several hundred devices at a 60 s interval; raise threads/shards beyond that.
+* Storage is SQLite (WAL). Time-series are kept at device level (traffic, latency, errors); per-port values are latest-only, which keeps the database small. For very large estates (thousands of devices, long retention) scrape `/metrics` into Prometheus/Grafana and treat NetHub as the control plane.
+
+## Security model
+
+* Device credentials are encrypted with a Fernet key at `/etc/nethub/secret.key` (**back it up**; losing it makes stored credentials unreadable). Secrets are never returned by the API.
+* Roles: admin (read/write) and viewer (read-only). Mutations need the `X-NetHub` header or a bearer token (CSRF defence). Login attempts are rate limited.
+* **Old switch firmware** (many Delta/Quanta/older Cisco-class switches only offer DSA/RSA-SHA1 host keys, SHA-1 key exchange and CBC ciphers): NetHub tries modern SSH algorithms first and automatically retries with the legacy ones when the device refuses, and remembers which hosts need it. Force it per device with `{"ssh_legacy": true}`, or forbid it with `{"ssh_legacy": false}`. This is why paramiko is pinned below 4.0 (4.0 removed DSA support). Legacy algorithms are weaker; keep such devices on a management network.
+* SSH host keys are trusted on first use and stored in `/var/lib/nethub/known_hosts`; a changed key is refused.
+* Internal networks: **Settings -> Polling** has two switches. *Verify HTTPS certificates* is **off by default** (self-signed/mismatched certs are accepted, e.g. for UniFi). *Verify SSH host keys* can be turned off to accept changed keys. Per device, the variables `{"verify_tls": true}` / `{"verify_hostkey": false}` override the global setting.
+* Services run unprivileged under systemd sandboxing, with only `CAP_NET_RAW` (for ping).
+* Put NetHub on a management network; it holds the keys to your switches.
+
+## Operations
+
+```
+nethubctl status | logs | restart | backup
+nethubctl passwd USER | adduser USER [admin|viewer]
+nethubctl shards N
+sudo ./install.sh              # re-run the installer file to upgrade (config, data and keys are kept)
+sudo ./install.sh --uninstall [--purge]
+```
+
+On Proxmox: a small VM (2 vCPU / 2 GB / 16 GB) or an LXC container with Ubuntu 26.04 is plenty. Give it an interface on your management VLAN.

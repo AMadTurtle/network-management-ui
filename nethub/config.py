@@ -1,0 +1,30 @@
+"""Runtime configuration (environment driven) and tunable defaults."""
+import os
+from pathlib import Path
+
+
+def _p(name, default):
+    return Path(os.environ.get(name, default))
+
+
+DATA_DIR = _p("NETHUB_DATA_DIR", "/var/lib/nethub")
+DB_PATH = os.environ.get("NETHUB_DB", str(DATA_DIR / "nethub.db"))
+KEY_FILE = _p("NETHUB_KEY_FILE", "/etc/nethub/secret.key")
+PLUGIN_DIR = _p("NETHUB_PLUGIN_DIR", str(DATA_DIR / "plugins"))
+KNOWN_HOSTS = _p("NETHUB_KNOWN_HOSTS", str(DATA_DIR / "known_hosts"))
+SECURE_COOKIES = os.environ.get("NETHUB_SECURE_COOKIES", "1") == "1"
+
+# Runtime-editable (stored in the settings table, these are the defaults).
+DEFAULT_SETTINGS = {
+    "poll_interval": 60,         # seconds between polls of each device
+    "down_after": 2,             # consecutive failed polls before "down"
+    "err_threshold": 10,         # new errors in one poll cycle that raise an event
+    "workers": 32,               # poller thread pool size (per poller process)
+    "metric_retention_days": 30,
+    "event_retention_days": 90,
+    "backup_interval_hours": 24, # 0 disables scheduled config backups
+    "snmp_timeout": 3,
+    "event_cooldown": 900,
+    "verify_tls": False,         # HTTPS to devices/controllers: False = accept self-signed/mismatched certs
+    "ssh_verify_hostkeys": True, # False = also accept changed SSH host keys (e.g. after a reflash)       # seconds before an identical event repeats
+}

@@ -1,0 +1,318 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  NetHub installer - central network config + monitoring panel
+#  Target: Ubuntu Server 26.04 LTS (a Proxmox VM or LXC works fine)
+#
+#    sudo ./install.sh                  install or upgrade (idempotent)
+#    sudo ./install.sh --help           all options
+#    sudo ./install.sh --uninstall      remove (keeps data; add --purge to wipe)
+#
+#  Run it as a file, not piped from curl: the application is embedded below.
+# =============================================================================
+set -Eeuo pipefail
+
+VERSION="@VERSION@"
+PREFIX="${NETHUB_PREFIX:-}"                 # test hook only; empty on real systems
+SKIP_OS="${NETHUB_SKIP_OS:-0}"              # test hook only: skip apt/systemd/nginx/useradd
+APP_DIR="$PREFIX/opt/nethub"
+ETC_DIR="$PREFIX/etc/nethub"
+DATA_DIR="$PREFIX/var/lib/nethub"
+UNIT_DIR="$PREFIX/etc/systemd/system"
+SVC_USER="nethub"
+
+MODE=install; PURGE=0; TLS=1; NGINX=1; ASSUME_YES=0; ADMIN_USER="admin"
+SERVER_NAME=""; DIRECT_PORT=8000; SHARDS=1
+
+log()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33mWARN\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[1;31mERROR\033[0m %s\n' "$*" >&2; exit 1; }
+trap 'die "failed at line $LINENO (command: $BASH_COMMAND)"' ERR
+
+usage() { cat <<EOF
+NetHub $VERSION installer
+
+Options:
+  --server-name NAME   DNS name or IP clients will use (default: this host's FQDN)
+  --admin-user NAME    first admin account name (default: admin)
+  --no-tls             serve plain HTTP on port 80 (use only behind your own TLS proxy)
+  --no-nginx           skip nginx; gunicorn listens directly on --port
+  --port N             port for --no-nginx mode (default 8000)
+  --shards N           poller processes to start (default 1; change later with 'nethubctl shards N')
+  --uninstall          stop and remove NetHub (keeps /var/lib/nethub and /etc/nethub)
+  --purge              with --uninstall: also delete all data, keys and the service user
+  -y, --yes            do not ask questions
+  -h, --help
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --server-name) SERVER_NAME="${2:?}"; shift 2;;
+    --admin-user)  ADMIN_USER="${2:?}"; shift 2;;
+    --no-tls)      TLS=0; shift;;
+    --no-nginx)    NGINX=0; TLS=0; shift;;
+    --port)        DIRECT_PORT="${2:?}"; shift 2;;
+    --shards)      SHARDS="${2:?}"; shift 2;;
+    --uninstall)   MODE=uninstall; shift;;
+    --purge)       PURGE=1; shift;;
+    -y|--yes)      ASSUME_YES=1; shift;;
+    -h|--help)     usage; exit 0;;
+    *) usage; die "unknown option: $1";;
+  esac
+done
+[[ "$SHARDS" =~ ^[0-9]+$ && "$SHARDS" -ge 1 && "$SHARDS" -le 64 ]] || die "--shards must be 1-64"
+[[ "$ADMIN_USER" =~ ^[A-Za-z0-9._-]{1,32}$ ]] || die "--admin-user may only contain letters, digits . _ -"
+
+sysd()  { [[ "$SKIP_OS" == 1 ]] || systemctl "$@"; }
+as_svc() { if [[ "$SKIP_OS" == 1 ]]; then "$@"; else runuser -u "$SVC_USER" -- "$@"; fi; }
+nh_cli() {
+  as_svc bash -c 'cd "$1" && set -a && . "$2" && set +a && shift 2 && exec "$@"' _ \
+    "$APP_DIR/app" "$ETC_DIR/nethub.env" "$APP_DIR/venv/bin/python" -m nethub.cli "$@"
+}
+confirm() { (( ASSUME_YES )) && return 0; read -r -p "$1 [y/N] " a; [[ "$a" =~ ^[Yy] ]]; }
+
+# ----------------------------------------------------------------------------
+uninstall() {
+  [[ $EUID -eq 0 || "$SKIP_OS" == 1 ]] || die "run as root"
+  log "Stopping services"
+  local units; units="$( (systemctl list-units --all --plain --no-legend 'nethub-poller@*' 2>/dev/null || true) | awk '{print $1}' || true)"
+  for u in $units; do systemctl disable --now "$u" 2>/dev/null || true; done
+  for u in nethub-web.service nethub-backup.timer; do systemctl disable --now "$u" 2>/dev/null || true; done
+  rm -f "$UNIT_DIR"/nethub-* "$PREFIX/usr/local/bin/nethubctl" \
+        /etc/nginx/sites-enabled/nethub /etc/nginx/sites-available/nethub
+  sysd daemon-reload || true
+  command -v nginx >/dev/null && nginx -t 2>/dev/null && systemctl reload nginx 2>/dev/null || true
+  rm -rf "$APP_DIR"
+  if (( PURGE )); then
+    confirm "Really delete ALL NetHub data, stored credentials and the encryption key?" || die "aborted"
+    rm -rf "$DATA_DIR" "$ETC_DIR"; id "$SVC_USER" &>/dev/null && userdel "$SVC_USER" || true
+    log "Purged."
+  else
+    log "Removed. Data kept in $DATA_DIR and $ETC_DIR (re-run the installer to restore service)."
+  fi
+  exit 0
+}
+
+# ----------------------------------------------------------------------------
+preflight() {
+  [[ $EUID -eq 0 || "$SKIP_OS" == 1 ]] || die "run as root:  sudo $0"
+  grep -q '^__NETHUB_PAYLOAD__$' "$0" || die "payload not found - run this file directly (do not pipe it into bash)"
+  if [[ "$SKIP_OS" != 1 ]]; then
+    # shellcheck disable=SC1091
+    . /etc/os-release
+    [[ "${ID:-}" == ubuntu ]] || { warn "this installer targets Ubuntu; found ${PRETTY_NAME:-unknown}"; confirm "Continue anyway?" || exit 1; }
+    [[ "${VERSION_ID:-}" == "26.04" ]] || warn "built for Ubuntu 26.04; found ${PRETTY_NAME:-?} - continuing"
+    command -v systemctl >/dev/null || die "systemd is required"
+  fi
+  [[ -n "$SERVER_NAME" ]] || SERVER_NAME="$(hostname -f 2>/dev/null || hostname)"
+}
+
+install_packages() {
+  [[ "$SKIP_OS" == 1 ]] && return
+  log "Installing OS packages"
+  export DEBIAN_FRONTEND=noninteractive
+  local pk=(python3 python3-venv python3-pip snmp iputils-ping openssl ca-certificates curl)
+  if (( NGINX )); then pk+=(nginx); fi
+  apt-get update -qq
+  apt-get install -y -qq --no-install-recommends "${pk[@]}" >/dev/null
+}
+
+create_user_and_dirs() {
+  log "Creating service user and directories"
+  if [[ "$SKIP_OS" != 1 ]] && ! id "$SVC_USER" &>/dev/null; then
+    useradd --system --home-dir "$DATA_DIR" --shell /usr/sbin/nologin "$SVC_USER"
+  fi
+  mkdir -p "$APP_DIR" "$ETC_DIR" "$DATA_DIR/plugins" "$DATA_DIR/backups"
+  if [[ "$SKIP_OS" != 1 ]]; then
+    chown -R "$SVC_USER:$SVC_USER" "$DATA_DIR"; chown root:"$SVC_USER" "$ETC_DIR"
+  fi
+  chmod 750 "$ETC_DIR"; chmod 750 "$DATA_DIR"
+}
+
+extract_payload() {
+  log "Installing application files"
+  local tmp; tmp="$(mktemp -d)"
+  sed -n '/^__NETHUB_PAYLOAD__$/,$p' "$0" | tail -n +2 | base64 -d | tar xz -C "$tmp"
+  if [[ -d "$APP_DIR/app" ]]; then   # upgrade: snapshot the DB first
+    [[ -f "$DATA_DIR/nethub.db" && -x "$APP_DIR/venv/bin/python" ]] && nh_cli backup-db >/dev/null 2>&1 || true
+  fi
+  rm -rf "$APP_DIR/app"; mkdir -p "$APP_DIR/app"
+  cp -a "$tmp/nethub" "$APP_DIR/app/nethub"
+  cp -a "$tmp/requirements.txt" "$APP_DIR/requirements.txt"
+  cp -a "$tmp/README.md" "$APP_DIR/README.md"
+  cp -a "$tmp/deploy" "$APP_DIR/deploy"
+  chown -R root:root "$APP_DIR" 2>/dev/null || true
+  chmod -R go-w,a+rX "$APP_DIR"
+  rm -rf "$tmp"
+}
+
+setup_venv() {
+  log "Creating Python environment (this downloads packages, ~1 min)"
+  local flags=()
+  [[ "$SKIP_OS" == 1 ]] && flags+=(--system-site-packages)
+  [[ -x "$APP_DIR/venv/bin/python" ]] || python3 -m venv "${flags[@]}" "$APP_DIR/venv"
+  if [[ "$SKIP_OS" == 1 ]]; then warn "test mode: skipping pip"; return; fi
+  if ! "$APP_DIR/venv/bin/pip" install -q -r "$APP_DIR/requirements.txt"; then
+    warn "pip failed - installing build tools and retrying once"
+    apt-get install -y -qq build-essential python3-dev libffi-dev libssl-dev >/dev/null
+    "$APP_DIR/venv/bin/pip" install -q -r "$APP_DIR/requirements.txt"
+  fi
+}
+
+write_env_and_keys() {
+  local env="$ETC_DIR/nethub.env" bind="127.0.0.1:8000"
+  if (( ! NGINX )); then bind="0.0.0.0:$DIRECT_PORT"; fi
+  if [[ ! -f "$env" ]]; then
+    log "Writing $env"
+    cat >"$env" <<EOF
+NETHUB_DATA_DIR=/var/lib/nethub
+NETHUB_DB=/var/lib/nethub/nethub.db
+NETHUB_KEY_FILE=/etc/nethub/secret.key
+NETHUB_PLUGIN_DIR=/var/lib/nethub/plugins
+NETHUB_SECRET_KEY=$(openssl rand -hex 32)
+NETHUB_SECURE_COOKIES=$TLS
+NETHUB_BEHIND_PROXY=$NGINX
+NETHUB_BIND=$bind
+NETHUB_WEB_WORKERS=3
+NETHUB_SHARDS=$SHARDS
+EOF
+    if [[ "$SKIP_OS" == 1 ]]; then   # test mode: point at the prefix
+      sed -i "s#=/var/lib/nethub#=$DATA_DIR#; s#=/etc/nethub#=$ETC_DIR#" "$env"
+    fi
+  else
+    log "Keeping existing $env"
+  fi
+  chmod 640 "$env"; [[ "$SKIP_OS" == 1 ]] || chown root:"$SVC_USER" "$env"
+  # The Fernet key encrypts every stored device password. Never regenerate it on upgrade.
+  if [[ ! -f "$ETC_DIR/secret.key" ]]; then
+    "$APP_DIR/venv/bin/python" -c 'from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())' >"$ETC_DIR/secret.key"
+    chmod 600 "$ETC_DIR/secret.key"; [[ "$SKIP_OS" == 1 ]] || chown "$SVC_USER:$SVC_USER" "$ETC_DIR/secret.key"
+  fi
+}
+
+init_app() {
+  log "Initialising database"
+  nh_cli init-db >/dev/null
+  nh_cli add-sample-templates >/dev/null
+  if nh_cli has-users; then
+    ADMIN_PASSWORD=""
+  else
+    local out; out="$(nh_cli create-user "$ADMIN_USER" --random --role admin)"
+    ADMIN_PASSWORD="$(sed -n 's/^password: //p' <<<"$out")"
+    umask 077; printf 'user: %s\npassword: %s\n' "$ADMIN_USER" "$ADMIN_PASSWORD" >"$ETC_DIR/initial-admin.txt"
+  fi
+}
+
+subst() {   # render a deploy template
+  sed -e "s#@APP_DIR@#/opt/nethub#g; s#@ETC_DIR@#/etc/nethub#g; s#@DATA_DIR@#/var/lib/nethub#g" \
+      -e "s#@USER@#$SVC_USER#g; s#@SERVER_NAME@#$SERVER_NAME#g; s#@BIND_CAP@#${BIND_CAP:-}#g" "$1"
+}
+
+install_units() {
+  log "Installing systemd services"
+  local d="$APP_DIR/deploy"
+  BIND_CAP=""
+  if (( ! NGINX )) && [[ "$DIRECT_PORT" -lt 1024 ]]; then BIND_CAP="CAP_NET_BIND_SERVICE"; fi
+  mkdir -p "$UNIT_DIR"
+  for f in nethub-web.service nethub-poller@.service nethub-backup.service nethub-backup.timer; do
+    subst "$d/$f" >"$UNIT_DIR/$f"
+  done
+  mkdir -p "$PREFIX/usr/local/bin"
+  subst "$d/nethubctl" >"$PREFIX/usr/local/bin/nethubctl"; chmod 755 "$PREFIX/usr/local/bin/nethubctl"
+  sysd daemon-reload
+}
+
+setup_nginx() {
+  (( NGINX )) || return 0
+  [[ "$SKIP_OS" == 1 ]] && return 0
+  log "Configuring nginx ($([[ $TLS == 1 ]] && echo HTTPS || echo HTTP))"
+  if (( TLS )) && [[ ! -f "$ETC_DIR/tls/nethub.crt" ]]; then
+    mkdir -p "$ETC_DIR/tls"
+    local san="DNS:$SERVER_NAME,DNS:$(hostname)"
+    [[ "$SERVER_NAME" =~ ^[0-9.]+$ ]] && san="IP:$SERVER_NAME,DNS:$(hostname)"
+    for ip in $(hostname -I 2>/dev/null); do san+=",IP:$ip"; done
+    openssl req -x509 -newkey rsa:3072 -sha256 -days 825 -nodes -subj "/CN=$SERVER_NAME" \
+      -addext "subjectAltName=$san" -keyout "$ETC_DIR/tls/nethub.key" -out "$ETC_DIR/tls/nethub.crt" 2>/dev/null
+    chmod 640 "$ETC_DIR/tls/nethub.key"; chown root:www-data "$ETC_DIR/tls/nethub.key" 2>/dev/null || true
+    chmod 755 "$ETC_DIR/tls"
+  fi
+  subst "$APP_DIR/deploy/$([[ $TLS == 1 ]] && echo nginx-tls.conf || echo nginx-plain.conf)" >/etc/nginx/sites-available/nethub
+  ln -sf /etc/nginx/sites-available/nethub /etc/nginx/sites-enabled/nethub
+  rm -f /etc/nginx/sites-enabled/default
+  nginx -t 2>/dev/null || { nginx -t; die "nginx config test failed"; }
+  systemctl enable --now nginx >/dev/null 2>&1; systemctl reload nginx
+}
+
+setup_firewall() {
+  [[ "$SKIP_OS" == 1 ]] && return 0
+  if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
+    log "ufw is active - opening web ports"
+    if (( NGINX )); then
+      ufw allow 80/tcp >/dev/null
+      if (( TLS )); then ufw allow 443/tcp >/dev/null; fi
+    else
+      ufw allow "$DIRECT_PORT"/tcp >/dev/null
+    fi
+  fi
+  return 0
+}
+
+start_services() {
+  [[ "$SKIP_OS" == 1 ]] && return 0
+  log "Starting services"
+  local n; n="$(sed -n 's/^NETHUB_SHARDS=//p' "$ETC_DIR/nethub.env")"
+  systemctl enable nethub-web nethub-backup.timer >/dev/null 2>&1
+  systemctl restart nethub-web
+  systemctl start nethub-backup.timer
+  for ((i = 0; i < n; i++)); do systemctl enable "nethub-poller@$i" >/dev/null 2>&1; systemctl restart "nethub-poller@$i"; done
+  local url="http://127.0.0.1:8000/api/health" ok=0
+  if (( ! NGINX )); then url="http://127.0.0.1:$DIRECT_PORT/api/health"; fi
+  for _ in $(seq 1 30); do curl -fsS "$url" >/dev/null 2>&1 && { ok=1; break; }; sleep 1; done
+  if (( ! ok )); then journalctl -u nethub-web -n 30 --no-pager || true; die "web service did not come up - see log above"; fi
+}
+
+summary() {
+  local scheme="http" host="$SERVER_NAME" port=""
+  if (( TLS )); then scheme="https"; fi
+  if (( ! NGINX )); then port=":$DIRECT_PORT"; fi
+  cat <<EOF
+
+  ╭──────────────────────────────────────────────────────────────╮
+  │  NetHub $VERSION is installed
+  ╰──────────────────────────────────────────────────────────────╯
+  URL        $scheme://$host$port/
+EOF
+  if [[ -n "${ADMIN_PASSWORD:-}" ]]; then
+    printf '  Login      %s  /  %s\n  (also saved to %s - delete it once you have stored the password)\n' \
+      "$ADMIN_USER" "$ADMIN_PASSWORD" "$ETC_DIR/initial-admin.txt"
+  else
+    echo "  Login      existing accounts were kept"
+  fi
+  if (( TLS )); then echo "  TLS        self-signed certificate: your browser will warn once. Replace $ETC_DIR/tls/nethub.{crt,key} to use your own."; fi
+  cat <<EOF
+
+  Manage     nethubctl status | logs | restart | backup | passwd USER | adduser USER | shards N
+  Data       /var/lib/nethub   (daily DB snapshots in /var/lib/nethub/backups)
+  IMPORTANT  Back up $ETC_DIR/secret.key - without it stored device passwords cannot be decrypted.
+  Next       Settings -> Credentials -> add SNMP/SSH logins, then Discovery or Devices -> Add device.
+             Docs: /opt/nethub/README.md
+
+EOF
+}
+
+# ----------------------------------------------------------------------------
+[[ "$MODE" == uninstall ]] && uninstall
+preflight
+install_packages
+create_user_and_dirs
+extract_payload
+setup_venv
+write_env_and_keys
+init_app
+install_units
+setup_nginx
+setup_firewall
+start_services
+summary
+exit 0
+__NETHUB_PAYLOAD__

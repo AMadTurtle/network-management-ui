@@ -1,0 +1,29 @@
+[Unit]
+Description=NetHub poller (shard %i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=@USER@
+Group=@USER@
+EnvironmentFile=@ETC_DIR@/nethub.env
+WorkingDirectory=@APP_DIR@/app
+ExecStart=@APP_DIR@/venv/bin/python -m nethub.monitor --shard %i/${NETHUB_SHARDS}
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ReadWritePaths=@DATA_DIR@
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+
+[Install]
+WantedBy=multi-user.target
