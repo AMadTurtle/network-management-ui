@@ -183,8 +183,8 @@ class CliSession:
         self.chan.settimeout(1)
         self.username, self.password, self.enable = username, password, enable
         banner = self._read(timeout=8, login=True)
-        if self.enable and banner.rstrip().endswith(">"):
-            self.send("enable", expect_pw=self.enable)
+        if banner.rstrip().endswith(">"):      # user-EXEC prompt: config commands need privileged mode
+            self.send("enable", expect_pw=self.enable or self.password or "")
 
     def _read(self, timeout=None, login=False):
         buf, end, last = "", time.time() + (timeout or self.timeout), None
@@ -217,7 +217,7 @@ class CliSession:
 
     def send(self, cmd, expect_pw=None):
         self.chan.send(cmd + "\n")
-        if expect_pw:
+        if expect_pw is not None:
             time.sleep(0.4)
             self.chan.send(expect_pw + "\n")
         out = self._read()
@@ -304,7 +304,11 @@ class CliDriver(Driver):
         log, errs = [], []
         try:
             for c in self.opt("config_enter", self.config_enter):
-                s.send(c)
+                out = s.send(c)
+                if ERRORS.search(out):
+                    raise DriverError(f"could not enter configuration mode ({c!r}): {out.strip()[:200]}. "
+                                      "The login may lack privilege - set an 'enable' password in the credential, "
+                                      "or give the account privilege level 15.")
             for ln in lines:
                 out = s.send(ln)
                 log.append(f"{ln}\n{out}".rstrip())
