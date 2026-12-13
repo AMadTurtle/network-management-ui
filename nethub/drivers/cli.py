@@ -182,6 +182,7 @@ class CliSession:
         self.chan = client.invoke_shell(width=250, height=1000)
         self.chan.settimeout(1)
         self.username, self.password, self.enable = username, password, enable
+        self.last_prompt = ""
         banner = self._read(timeout=8, login=True)
         if banner.rstrip().endswith(">"):      # user-EXEC prompt: config commands need privileged mode
             self.send("enable", expect_pw=self.enable or self.password or "")
@@ -225,6 +226,7 @@ class CliSession:
         if lines and lines[0].strip().endswith(cmd.strip()):
             lines = lines[1:]                       # drop command echo
         if lines and PROMPT.search(lines[-1]):
+            self.last_prompt = lines[-1].strip()
             lines = lines[:-1]                      # drop trailing prompt
         return "\n".join(lines).strip("\n")
 
@@ -299,16 +301,33 @@ class CliDriver(Driver):
         finally:
             s.close()
 
+    CONFIG_ALTERNATIVES = (["configure terminal"], ["configure"], ["config"], ["conf t"], ["configure", "terminal"])
+
+    def _enter_config(self, s):
+        """Use the configured way into config mode; with no per-device override, try the usual dialects."""
+        custom = self.vars.get("cli_config_enter")
+        tries = [custom] if custom else [self.config_enter] + [a for a in self.CONFIG_ALTERNATIVES if a != self.config_enter]
+        last = ""
+        for cmds in tries:
+            ok = True
+            for c in cmds:
+                out = s.send(c)
+                if ERRORS.search(out):
+                    ok, last = False, f"{c!r}: {out.strip()[:120]}"
+                    break
+            if ok:
+                if cmds != self.config_enter:
+                    self.vars["_cfg_enter_used"] = cmds
+                return
+        raise DriverError(f"could not enter configuration mode (last try {last}). Prompt was {s.last_prompt!r}. "
+                          "The login may lack privilege (set an 'enable' password in the credential), or this firmware "
+                          'uses another command: set device var cli_config_enter, e.g. ["configure"].')
+
     def push(self, lines, save=True):
         s = self.session()
         log, errs = [], []
         try:
-            for c in self.opt("config_enter", self.config_enter):
-                out = s.send(c)
-                if ERRORS.search(out):
-                    raise DriverError(f"could not enter configuration mode ({c!r}): {out.strip()[:200]}. "
-                                      "The login may lack privilege - set an 'enable' password in the credential, "
-                                      "or give the account privilege level 15.")
+            self._enter_config(s)
             for ln in lines:
                 out = s.send(ln)
                 log.append(f"{ln}\n{out}".rstrip())
