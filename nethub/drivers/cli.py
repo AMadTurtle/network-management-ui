@@ -163,6 +163,11 @@ def ssh_client(host, port, username, password=None, key_text=None, timeout=10, v
 
 def connect_from(driver, default_port=22):
     cr = driver.cred
+    if not cr.get("username"):
+        raise DriverError(f"SSH {driver.host}: no SSH login configured. Assign a credential with a username and password "
+                          "to this device (Device -> Edit -> Credential, or Settings -> Credentials).")
+    if cr.get("password") is None and not cr.get("ssh_key"):
+        cr = dict(cr, password="")     # switches shipped with a blank admin password (Quanta, Delta, Netgear)
     return ssh_client(driver.host, driver.vars.get("ssh_port") or cr.get("ssh_port") or default_port,
                       cr.get("username", ""), cr.get("password"), cr.get("ssh_key"),
                       verify_hostkey=bool(driver.vars.get("verify_hostkey", driver.settings.get("ssh_verify_hostkeys", True))),
