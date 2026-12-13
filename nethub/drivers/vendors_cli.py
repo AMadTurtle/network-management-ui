@@ -15,9 +15,12 @@ class CiscoIOS(CliDriver):
 @register
 class DeltaCli(CliDriver):
     key, vendor, label = "delta_cli", "Delta", "Delta Electronics managed switch (SSH + SNMP)"
-    notes = ("Assumes a Cisco-like CLI (DVS/DMS series). Different firmware? Override commands per device "
-             'via vars, e.g. {"cli_show_config":"show running-config","cli_save_cmd":"write memory"}.')
-    hints = ("delta electronics", "delta networks", "delta dvs", "delta dms")
+    notes = ("MulanV2 / FASTPATH-style CLI (prompt like '(MulanV2) (Config)#'): 'configure' enters config mode. "
+             "Different firmware? Override per device via vars, e.g. "
+             '{"cli_config_enter":["configure terminal"],"cli_save_cmd":"write memory"}.')
+    hints = ("delta electronics", "delta networks", "delta dvs", "delta dms", "mulan")
+    snmp_quote = True
+    config_enter, config_exit = ["configure"], ["exit"]
 
 
 @register
