@@ -26,5 +26,13 @@ DEFAULT_SETTINGS = {
     "snmp_timeout": 3,
     "event_cooldown": 900,
     "verify_tls": False,         # HTTPS to devices/controllers: False = accept self-signed/mismatched certs
+    "matrix_enabled": False,     # relay events to a Matrix room
+    "matrix_homeserver": "",     # https://matrix.example.org
+    "matrix_room": "",           # !roomid:server or #alias:server
+    "matrix_min_severity": "warning",   # info | warning | critical
+    "matrix_recoveries": True,   # also send "device is reachable again" / "link up" when a lower threshold hides info events
+    "matrix_verify_tls": True,
+    "matrix_token_enc": "",      # access token, Fernet-encrypted; never returned by the API
+    "matrix_last": "",           # JSON of the last delivery attempt, shown in Settings
     "ssh_verify_hostkeys": True, # False = also accept changed SSH host keys (e.g. after a reflash)       # seconds before an identical event repeats
 }

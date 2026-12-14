@@ -68,6 +68,15 @@ in/out rate, new and total errors and discards. Search by port or description, f
 export CSV. Devices with no interface data are still listed, with the reason (no SNMP credential yet, or a reachability-only
 device type).
 
+## Matrix alerts
+
+**Settings -> Notifications** relays NetHub events (device down/up, link down, interface errors, WAN down, config changes at
+the "Everything" level) to a Matrix room. Create a bot account, invite it to an **unencrypted** room, and paste the bot's
+access token. Choose what to send (critical only, warning and up, or everything; recoveries optional) and use **Save and send
+test message** to check it. The token is stored encrypted and is never shown again or logged. Delivery runs in the background
+so a slow homeserver never delays polling; at most 20 messages per minute are sent (extras are counted and mentioned in the
+next message). The last delivery result, including any error, is shown on the page. End-to-end encrypted rooms are not supported.
+
 ## Platform support (read this)
 
 NetHub talks to devices with SNMP (net-snmp tools) and SSH (paramiko). The driver for each platform is a small Python class; these are **best-effort and need a smoke test against your real firmware**:

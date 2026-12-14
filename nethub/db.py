@@ -134,5 +134,11 @@ def add_event(device_id, severity, kind, message, dedup=None, cooldown=None):
         cd = cooldown if cooldown is not None else get_settings()["event_cooldown"]
         if one("SELECT 1 x FROM events WHERE dedup=? AND ts>?", (dedup, now - cd)):
             return None
-    return ex("INSERT INTO events(ts,device_id,severity,kind,message,dedup) VALUES(?,?,?,?,?,?)",
-              (now, device_id, severity, kind, message, dedup))
+    eid = ex("INSERT INTO events(ts,device_id,severity,kind,message,dedup) VALUES(?,?,?,?,?,?)",
+             (now, device_id, severity, kind, message, dedup))
+    try:
+        from . import notify                       # relay to Matrix if configured; never blocks or raises
+        notify.event_created(severity, kind, message)
+    except Exception:
+        pass
+    return eid

@@ -325,7 +325,7 @@ views.discovery = async el => {
 views.settings = async el => {
   const tab = S.stab || "credentials";
   el.append(h("h1", {}, "Settings"), h("div", { class: "sub" }, "Credentials are encrypted at rest and never shown again after saving."),
-    h("div", { class: "tabs" }, ["credentials", "groups", "polling", "users", "tokens", "drivers"].map(t => h("a", { class: tab === t ? "on" : "", onclick: () => { S.stab = t; route(); } }, t[0].toUpperCase() + t.slice(1)))));
+    h("div", { class: "tabs" }, ["credentials", "groups", "polling", "notifications", "users", "tokens", "drivers"].map(t => h("a", { class: tab === t ? "on" : "", onclick: () => { S.stab = t; route(); } }, t[0].toUpperCase() + t.slice(1)))));
   const body = h("div", {}); el.append(body);
   const del = (path, name) => h("button", { class: "dng", onclick: () => confirmBox(`Delete ${name}?`, guard(async () => { await api(path, "DELETE"); route(); })) }, "Delete");
   if (tab === "credentials") {
@@ -348,6 +348,26 @@ views.settings = async el => {
     const checks = Object.keys(B).map(k => h("div", { class: "fld" }, h("label", {}, h("input", { type: "checkbox", checked: !!s[k], "data-k": k, style: "width:auto;margin-right:8px" }), B[k])));
     const inputs = Object.keys(L).map(k => h("div", { class: "fld" }, h("label", {}, L[k]), h("input", { type: "number", min: 0, value: s[k], "data-k": k })));
     body.append(h("div", { class: "card", style: "max-width:560px" }, checks, inputs, h("button", { class: "pri", onclick: guard(async () => { const v = {}; checks.forEach(f => { const i = f.querySelector("input"); v[i.dataset.k] = i.checked; }); inputs.forEach(f => { const i = f.querySelector("input"); v[i.dataset.k] = +i.value; }); await api("/settings", "PUT", v); toast("Saved"); }) }, "Save")));
+  } else if (tab === "notifications") {
+    const s = await api("/settings"), f = {};
+    const txt = (k, label, ph, type = "text", hint) => { const i = f[k] = h("input", { type, value: type === "password" ? "" : s[k] || "", placeholder: ph, autocomplete: "off" }); return h("div", { class: "fld" }, h("label", {}, label), i, hint && h("div", { class: "hint" }, hint)); };
+    const chk = (k, label) => { const i = f[k] = h("input", { type: "checkbox", checked: !!s[k], style: "width:auto;margin-right:8px" }); return h("div", { class: "fld" }, h("label", {}, i, label)); };
+    const sev = f.matrix_min_severity = h("select", {}, [["critical", "Critical only (device down)"], ["warning", "Warning and critical (errors, link down, WAN down...)"], ["info", "Everything"]].map(([v, l]) => h("option", { value: v, selected: s.matrix_min_severity === v }, l)));
+    const collect = () => ({ matrix_enabled: f.matrix_enabled.checked, matrix_homeserver: f.matrix_homeserver.value, matrix_room: f.matrix_room.value, matrix_min_severity: sev.value,
+      matrix_recoveries: f.matrix_recoveries.checked, matrix_verify_tls: f.matrix_verify_tls.checked, matrix_token: f.matrix_token.value || undefined });
+    const last = s.matrix_last;
+    body.append(h("div", { class: "card", style: "max-width:620px" }, h("h2", {}, "Matrix"),
+      h("div", { class: "sub" }, "Send NetHub events (device down, link down, interface errors, WAN down, ...) to a Matrix room. Create a bot account, invite it to the room, and paste its access token. Rooms with end-to-end encryption are not supported: use an unencrypted room."),
+      chk("matrix_enabled", "Send events to Matrix"),
+      txt("matrix_homeserver", "Homeserver URL", "https://matrix.example.org"), txt("matrix_room", "Room (ID or alias)", "!abc123:example.org  or  #alerts:example.org"),
+      txt("matrix_token", "Access token", s.matrix_token_set ? "saved - leave empty to keep it" : "paste the bot's access token", "password", "Stored encrypted and never shown again."),
+      h("div", { class: "fld" }, h("label", {}, "Send"), sev),
+      chk("matrix_recoveries", "Also send recoveries (device reachable again, link up) when the level above would hide them"),
+      chk("matrix_verify_tls", "Verify the homeserver's HTTPS certificate"),
+      last && h("div", { class: last.ok ? "mute" : "warnbar", style: "margin-bottom:10px" }, (last.ok ? "Last delivery OK, " : "Last delivery FAILED, ") + fmt.ago(last.ts) + (last.error ? ": " + last.error : "")),
+      h("div", { class: "bar", style: "margin:0" }, h("button", { class: "pri", onclick: guard(async () => { await api("/settings", "PUT", collect()); toast("Saved"); route(); }) }, "Save"),
+        h("button", { onclick: guard(async () => { await api("/settings", "PUT", collect()); try { await api("/notify/matrix/test", "POST"); toast("Test message sent - check the room"); route(); } catch (e) { route(); throw e; } }) }, "Save and send test message"),
+        s.matrix_token_set && h("button", { onclick: guard(async () => { await api("/settings", "PUT", { matrix_token: "", clear_matrix_token: true, matrix_enabled: false }); toast("Token removed, alerts off"); route(); }) }, "Remove token"))));
   } else if (tab === "users") {
     const us = await api("/users");
     body.append(h("div", { class: "bar" }, h("button", { class: "pri", onclick: () => modal("New user", [{ name: "username", label: "Username" }, { name: "password", label: "Password (min 10 chars)", type: "password" }, { name: "role", label: "Role", type: "select", options: [{ value: "viewer", label: "Viewer (read-only)" }, { value: "admin", label: "Admin" }] }], async v => { await api("/users", "POST", v); route(); }) }, "+ New user")),

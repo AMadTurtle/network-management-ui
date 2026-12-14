@@ -13,7 +13,7 @@ from pathlib import Path
 from flask import Flask, Response, jsonify, request, send_from_directory, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from . import __version__, adopt, collect, config, core, crypto, db, drivers, monitor, vlansync, wifi
+from . import __version__, adopt, collect, config, core, crypto, db, drivers, monitor, notify, vlansync, wifi
 
 WEB = Path(__file__).parent / "web"
 CRED_PUBLIC = ("username", "snmp_version", "snmp_user", "snmp_port", "ssh_port", "snmp_level",
@@ -862,19 +862,61 @@ def create_app():
         return jsonify(drivers.describe())
 
     # ---------------- admin ----------------
+    def settings_view():
+        s = db.get_settings()
+        s["matrix_token_set"] = bool(s.pop("matrix_token_enc", ""))        # the token itself is never sent back
+        try:
+            s["matrix_last"] = json.loads(s["matrix_last"]) if s.get("matrix_last") else None
+        except ValueError:
+            s["matrix_last"] = None
+        return s
+
     @app.get("/api/settings")
     @api()
     def settings_get():
-        return jsonify(db.get_settings())
+        return jsonify(settings_view())
 
     @app.put("/api/settings")
     @api("admin")
     def settings_put():
+        d = body()
+        d.pop("matrix_token_enc", None)
+        d.pop("matrix_last", None)
+        tok = d.pop("matrix_token", None)
+        if "matrix_homeserver" in d and d["matrix_homeserver"] and not notify.valid_homeserver(str(d["matrix_homeserver"]).strip()):
+            return err("Matrix homeserver must be a URL like https://matrix.example.org")
+        if "matrix_room" in d and d["matrix_room"] and not notify.ROOM_RE.match(str(d["matrix_room"]).strip()):
+            return err("Matrix room must look like !abc123:example.org or #alerts:example.org")
+        if d.get("matrix_min_severity", "warning") not in notify.RANK:
+            return err("severity must be info, warning or critical")
+        for k in ("matrix_homeserver", "matrix_room"):
+            if k in d:
+                d[k] = str(d[k]).strip()
         try:
-            db.set_settings(body())
+            db.set_settings(d)
         except (TypeError, ValueError):
             return err("invalid value")
-        return jsonify(db.get_settings())
+        if tok is not None and tok != "":
+            notify.store_token(str(tok).strip())
+        elif tok == "" and d.get("clear_matrix_token"):
+            notify.store_token("")
+        return jsonify(settings_view())
+
+    @app.post("/api/notify/matrix/test")
+    @api("admin")
+    def matrix_test():
+        """Send a test message with the saved settings (and the saved token) and report exactly what happened."""
+        st = db.get_settings()
+        try:
+            notify.send_text(st, notify.token(), "\u2705 NetHub test message: Matrix alerts are working.", "<b>\u2705 NetHub test message</b>: Matrix alerts are working.")
+        except notify.MatrixError as e:
+            notify._record(False, str(e))
+            return err(str(e), 502)
+        except Exception as e:
+            notify._record(False, str(e))
+            return err(f"could not send: {type(e).__name__}", 502)
+        notify._record(True)
+        return jsonify(ok=True)
 
     @app.get("/api/users")
     @api("admin")
