@@ -223,3 +223,9 @@ assign an SNMP credential, and NetHub shows model, firmware, battery charge, run
 running on battery, low battery, battery needs replacing, output off, bypass mode, runtime under 10 min, charge under 50 %, load at 80 %+.
 Thresholds can be changed per device with the variables `apc_runtime_warn`, `apc_capacity_warn`, `apc_load_warn`. APC PDUs and cooling units are
 monitored for reachability and interfaces only (their outlet and phase readings are not read). Tested with mocked SNMP replies, not a real UPS.
+
+## Phones and tablets
+
+The UI is responsive: on screens under 820 px the sidebar becomes a top bar with a menu button, forms open as bottom sheets, touch targets are
+larger, and on phones (under 640 px) tables turn into one card per row (name first, then label/value pairs). Nothing scrolls sideways.
+Tooltips (e.g. the LLDP neighbor description) need a mouse; everything else works by touch.

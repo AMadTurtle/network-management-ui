@@ -80,7 +80,7 @@ function modal(title, fields, onSubmit, submitLabel = "Save", extra) {
 }
 const confirmBox = (msg, fn) => modal("Confirm", [], fn, "Yes, do it", h("p", {}, msg));
 const table = (cols, rows, opts = {}) => rows.length ? h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, cols.map(c => h("th", { class: c.num ? "num" : "" }, c.h)))),
-  h("tbody", {}, rows.map(r => h("tr", { class: opts.click ? "click" : "", onclick: opts.click && (() => opts.click(r)) }, cols.map(c => h("td", { class: (c.num ? "num " : "") + (c.cls || "") }, c.f(r)))))))) : h("div", { class: "empty card" }, opts.empty || "Nothing here yet.");
+  h("tbody", {}, rows.map(r => h("tr", { class: opts.click ? "click" : "", onclick: opts.click && (() => opts.click(r)) }, cols.map(c => h("td", { class: (c.num ? "num " : "") + (c.cls || ""), "data-label": c.h || "" }, c.f(r)))))))) : h("div", { class: "empty card" }, opts.empty || "Nothing here yet.");
 
 /* ---------- views ---------- */
 /* ---------- adopt: enable SNMP over SSH ---------- */
@@ -690,7 +690,7 @@ async function route() {
 }
 async function refreshBadge() { try { const s = await api("/events?acked=0&severity=critical&since=24&limit=99"); const b = $("#badge"); if (b) { b.textContent = s.length || ""; b.style.display = s.length ? "" : "none"; } } catch { } }
 function shell() {
-  $("#app").replaceChildren(h("div", { class: "shell" }, h("nav", {}, h("div", { class: "brand" }, h("i"), "NetHub"),
+  $("#app").replaceChildren(h("div", { class: "shell" }, h("nav", {}, h("div", { class: "brand" }, h("i"), "NetHub", h("button", { class: "navtoggle", "aria-label": "Menu", onclick: e => e.currentTarget.closest("nav").classList.toggle("open") }, "☰")),
     NAV.map(([r, l]) => h("a", { href: "#/" + r, "data-r": r }, l, r === "events" && h("span", { class: "badge", id: "badge", style: "display:none" }))), h("div", { class: "sp" }),
     h("div", { class: "who" }, S.user.username + " · " + S.user.role), h("div", { class: "mute", style: "font-size:11px;margin-bottom:6px" }, "NetHub v" + (S.user.version || "?")), h("a", { href: "#", onclick: async e => { e.preventDefault(); await api("/logout", "POST"); S.user = null; boot(); } }, "Sign out")), h("main", {})));
   clearInterval(S.timer);
@@ -705,5 +705,5 @@ function loginView() {
   u.focus();
 }
 async function boot() { try { S.user = await api("/me"); shell(); } catch { S.user = null; loginView(); } }
-window.addEventListener("hashchange", route);
+window.addEventListener("hashchange", () => { document.querySelector("nav")?.classList.remove("open"); route(); });
 boot();
