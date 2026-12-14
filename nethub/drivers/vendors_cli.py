@@ -33,6 +33,19 @@ class QuantaCli(CliDriver):
     config_enter, config_exit = ["configure"], ["exit"]
     paging = ["terminal length 0"]
 
+    def snmp_plan(self, spec):
+        # This ICOS build has no one-line "community <name> ro": the name is added first, then access
+        # mode and enablement are separate keywords ("snmp-server community ?" on the switch).
+        if spec["version"] != "2c" or self.vars.get("cli_snmp_lines"):
+            return super().snmp_plan(spec)
+        c = spec["community"]
+        lines = [f"snmp-server community {c}", f"snmp-server community ro {c}", f"snmp-server community mode {c}"]
+        if spec.get("location"):
+            lines.append(f'snmp-server location "{spec["location"]}"')
+        if spec.get("contact"):
+            lines.append(f'snmp-server contact "{spec["contact"]}"')
+        return lines
+
 
 @register
 class NetgearCli(CliDriver):
