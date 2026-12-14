@@ -592,18 +592,26 @@ def create_app():
             items = core.make_driver(dev).inventory()
         except Exception as e:
             return err(str(e), 502)
-        n = 0
+        n = upd = 0
         for it in items:
             if not it.get("host"):
                 continue
+            dvars = json.dumps({"controller": dev["id"], "unifi_mac": it.get("mac", "")}) if dev["driver"] == "ubiquiti_unifi" else "{}"
+            drv_key = "unifi_device" if dev["driver"] == "ubiquiti_unifi" else "generic"
+            ex = db.one("SELECT id, driver FROM devices WHERE host=?", (it["host"],))
+            if ex:                       # already known: upgrade plain 'generic' entries so ports/VLANs show up
+                if ex["driver"] == "generic" and drv_key == "unifi_device":
+                    db.ex("UPDATE devices SET driver=?, vars=? WHERE id=?", (drv_key, dvars, ex["id"]))
+                    upd += 1
+                continue
             try:
-                db.ex("INSERT INTO devices(name,host,vendor,model,firmware,driver,group_id,site,created) VALUES(?,?,?,?,?,?,?,?,?)",
+                db.ex("INSERT INTO devices(name,host,vendor,model,firmware,driver,vars,group_id,site,created) VALUES(?,?,?,?,?,?,?,?,?,?)",
                       (it["name"], it["host"], dev["vendor"] or "Ubiquiti", it.get("model", ""), it.get("firmware", ""),
-                       "generic", dev.get("group_id"), dev.get("site", ""), time.time()))
+                       drv_key, dvars, dev.get("group_id"), dev.get("site", ""), time.time()))
                 n += 1
             except Exception:
                 pass
-        return jsonify(imported=n, total=len(items))
+        return jsonify(imported=n, updated=upd, total=len(items))
 
     # ---------------- VLANs / connections / SNMP ----------------
     @app.get("/api/vlans")

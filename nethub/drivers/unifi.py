@@ -20,6 +20,104 @@ COOLDOWN = 300          # seconds to leave a host alone after HTTP 429
 _SESSIONS = {}          # (host, user) -> dict(session, base, prefix, ts)
 _COOL = {}              # host -> monotonic time until which we do not try to log in
 _lock = threading.Lock()
+SNAPSHOT_TTL = 25       # seconds a controller snapshot is shared between devices
+_SNAPS = {}
+
+
+def site_networks(nets):
+    """{vlan_id: {id, name}} for the LAN-type networks of a site (WAN / VPN entries are skipped)."""
+    out = {}
+    for n in nets or []:
+        if n.get("purpose") in ("wan", "remote-user-vpn", "site-vpn", "vpn-client"):
+            continue
+        try:
+            vid = int(n.get("vlan")) if n.get("vlan_enabled") and n.get("vlan") not in (None, "") else 1
+        except (TypeError, ValueError):
+            continue
+        out.setdefault(vid, {"id": n.get("_id"), "name": n.get("name") or f"VLAN {vid}"})
+    return out
+
+
+def port_label(p):
+    return p.get("name") or f"Port {p.get('port_idx')}"
+
+
+def port_vlans(dev, nets, profiles):
+    """VLAN membership of one UniFi device's ports: [{vlan_id, name, tagged:[ports], untagged:[ports]}]."""
+    by_id = {}
+    for n in nets or []:
+        if n.get("purpose") in ("wan", "remote-user-vpn", "site-vpn", "vpn-client"):
+            continue
+        vid = int(n["vlan"]) if n.get("vlan_enabled") and str(n.get("vlan", "")).isdigit() else 1
+        by_id[n.get("_id")] = (vid, n.get("name") or f"VLAN {vid}", bool(n.get("vlan_enabled")))
+    default = next((i for i, v in by_id.items() if v[0] == 1), None)
+    prof = {p.get("_id"): p for p in profiles or []}
+    rows = {v[0]: {"vlan_id": v[0], "name": v[1], "tagged": [], "untagged": []} for v in by_id.values()}
+    for p in dev.get("port_table") or []:
+        pf = prof.get(p.get("portconf_id")) or {}
+        pick = lambda k, d=None: p.get(k) if p.get(k) not in (None, "") else pf.get(k, d)
+        native = pick("native_networkconf_id") or default
+        mode = pick("tagged_vlan_mgmt", "auto")
+        excluded = set(pick("excluded_networkconf_ids", []) or [])
+        lab = port_label(p)
+        if native in by_id:
+            rows[by_id[native][0]]["untagged"].append(lab)
+        if mode == "block_all":
+            continue
+        for nid, (vid, _, is_vlan) in by_id.items():
+            if nid != native and nid not in excluded and is_vlan:
+                rows[vid]["tagged"].append(lab)
+    return sorted(rows.values(), key=lambda r: r["vlan_id"])
+
+
+@register
+class UnifiDevice(Driver):
+    """A switch / gateway / AP adopted by a UniFi controller. It has no SNMP of its own to read here: ports,
+    link state, counters, errors and VLAN membership come from the controller's API instead."""
+    key, vendor, label = "unifi_device", "Ubiquiti", "UniFi switch / gateway / AP (read through the controller)"
+    notes = ("Needs device vars {\"controller\": <id of the UniFi controller device in NetHub>, \"unifi_mac\": \"aa:bb:..\"}. "
+             "'Import adopted devices' on the controller sets these up for you. No SNMP needed.")
+    capabilities = {"interfaces", "vlans"}
+
+    def _controller(self):
+        from .. import core                      # late import: core imports the drivers package
+        cid = self.vars.get("controller")
+        cdev = core.load_device(int(cid)) if str(cid or "").isdigit() else None
+        if not cdev or cdev["driver"] != UnifiController.key:
+            raise DriverError("UniFi device: device var 'controller' must be the id of a UniFi controller device in NetHub")
+        return UnifiController(cdev, core.load_cred(cdev.get("cred_id")), self.settings)
+
+    def _me(self):
+        snap = self._controller().snapshot()
+        mac = str(self.vars.get("unifi_mac") or "").lower()
+        for d in snap["devs"]:
+            if (mac and str(d.get("mac", "")).lower() == mac) or (not mac and d.get("ip") == self.host):
+                return d, snap
+        raise DriverError("this device is not in the controller's adopted-device list (check var unifi_mac / the IP)")
+
+    def identify(self):
+        d, _ = self._me()
+        out = {"sysdescr": f"UniFi {d.get('model', '')} {d.get('version', '')}".strip(), "model": d.get("model", ""),
+               "firmware": d.get("version", "")}
+        if d.get("uptime") is not None:
+            out["uptime_s"] = int(d["uptime"])
+        return out
+
+    def interfaces(self):
+        d, _ = self._me()
+        rows = []
+        for p in d.get("port_table") or []:
+            up = 1 if p.get("up") else 2
+            rows.append({"ifindex": int(p.get("port_idx") or 0), "name": port_label(p), "alias": p.get("name") or "",
+                         "admin": 1 if p.get("enable", True) else 2, "oper": up, "speed_mbps": int(p.get("speed") or 0),
+                         "in_octets": int(p.get("rx_bytes") or 0), "out_octets": int(p.get("tx_bytes") or 0),
+                         "in_errors": int(p.get("rx_errors") or 0), "out_errors": int(p.get("tx_errors") or 0),
+                         "in_discards": int(p.get("rx_dropped") or 0), "out_discards": int(p.get("tx_dropped") or 0)})
+        return rows
+
+    def vlans(self):
+        d, snap = self._me()
+        return port_vlans(d, snap["nets"], snap["profiles"]) if d.get("port_table") else None
 
 
 @register
@@ -28,7 +126,7 @@ class UnifiController(Driver):
     notes = ("Host = controller. Credentials need username/password of a LOCAL admin (no SSO/2FA). UniFi OS vs classic is "
              "auto-detected. Optional device vars: site (default 'default'), unifi_os, port, verify_tls. "
              "Tip: set this device's poll interval to 300 s. Config push is intentionally not supported.")
-    capabilities = {"backup", "inventory", "clients"}
+    capabilities = {"backup", "inventory", "clients", "vlans"}
 
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
@@ -110,6 +208,30 @@ class UnifiController(Driver):
         return [{"name": d.get("name") or d.get("mac"), "host": d.get("ip", ""), "model": d.get("model", ""),
                  "firmware": d.get("version", ""), "mac": d.get("mac", ""), "state": d.get("state")}
                 for d in self._devices()]
+
+    def snapshot(self):
+        """Devices + networks + port profiles, fetched once per SNAPSHOT_TTL and shared by every UniFi device
+        that is read through this controller (otherwise 20 switches would mean 20 sets of API calls per cycle)."""
+        key = (self.host, self.vars.get("site", "default"))
+        with _lock:
+            c = _SNAPS.get(key)
+            if c and time.time() - c["ts"] < SNAPSHOT_TTL:
+                return c
+        s = self._s()
+        snap = {"ts": time.time(), "devs": self._get(s, "stat/device")}
+        for k, path in (("nets", "rest/networkconf"), ("profiles", "rest/portconf")):
+            try:
+                snap[k] = self._get(s, path)
+            except DriverError:
+                snap[k] = []
+        with _lock:
+            _SNAPS[key] = snap
+        return snap
+
+    def vlans(self):
+        """Networks defined in the controller (VLAN id + name); ports are reported by each UniFi device."""
+        return [{"vlan_id": v, "name": n["name"], "tagged": [], "untagged": []}
+                for v, n in sorted(site_networks(self.snapshot()["nets"]).items())]
 
     def clients(self):
         s = self._s()

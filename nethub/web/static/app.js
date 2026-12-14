@@ -209,7 +209,7 @@ views.device = async (el, id) => {
       act("Poll now", async () => { await api(`/devices/${id}/poll`, "POST"); toast("Polled"); route(); }),
       d.caps.includes("snmp_setup") && act("Enable SNMP…", async () => adoptForm({ ids: [id] })),
       d.caps.includes("backup") && act("Backup config", async () => { const r = await api(`/devices/${id}/backup`, "POST"); toast(r.changed ? "New backup stored" : "No change since last backup"); route(); }),
-      d.caps.includes("inventory") && act("Import adopted devices", async () => { const r = await api(`/devices/${id}/inventory-import`, "POST"); toast(`Imported ${r.imported} of ${r.total}`); }),
+      d.caps.includes("inventory") && act("Import adopted devices", async () => { const r = await api(`/devices/${id}/inventory-import`, "POST"); toast(`Imported ${r.imported} new, converted ${r.updated || 0} existing (of ${r.total})`); }),
       act("Edit", async () => deviceForm(d, drv, creds, groups)), act("Delete", async () => confirmBox(`Delete ${d.name} and its history?`, guard(async () => { await api("/devices/" + id, "DELETE"); go("devices"); })), "dng")),
     d.last_error && h("div", { class: "warnbar" }, "Last poll problem: " + d.last_error),
     h("div", { class: "tabs" }, ["overview", "interfaces", "config", "history"].map(t => h("a", { class: tab === t ? "on" : "", onclick: () => { S.tab = t; route(); } }, t[0].toUpperCase() + t.slice(1)))));
