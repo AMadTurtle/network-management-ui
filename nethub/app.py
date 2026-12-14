@@ -13,7 +13,7 @@ from pathlib import Path
 from flask import Flask, Response, jsonify, request, send_from_directory, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from . import __version__, adopt, analyze, collect, config, core, crypto, db, drivers, export, features, lldppush, monitor, notify, vlansync, wifi
+from . import __version__, adopt, analyze, arubacfg, collect, config, core, crypto, db, drivers, export, features, lldppush, monitor, notify, vlansync, wifi
 
 WEB = Path(__file__).parent / "web"
 CRED_PUBLIC = ("username", "snmp_version", "snmp_user", "snmp_port", "ssh_port", "snmp_level",
@@ -131,7 +131,7 @@ def create_app():
         session.clear()
         session.permanent = True
         session["uid"], session["pwf"], session["seen"] = u["id"], _fp(u["pw_hash"]), now
-        return jsonify(username=u["username"], role=u["role"])
+        return jsonify(username=u["username"], role=u["role"], version=__version__)
 
     @app.post("/api/logout")
     def logout():
@@ -978,6 +978,21 @@ def create_app():
             return err("unknown feature", 404)
         d = body()
         return jsonify(features.run(dev_id, key, d, d.get("dry_run", True) is not False, request.user["username"]))
+
+    @app.get("/api/devices/<int:dev_id>/aruba")
+    @api()
+    def device_aruba(dev_id):
+        dev = core.load_device(dev_id)
+        return jsonify(arubacfg.describe(dev)) if dev else err("not found", 404)
+
+    @app.post("/api/devices/<int:dev_id>/aruba/<key>")
+    @api()
+    def device_aruba_apply(dev_id, key):
+        """{params..., dry_run (default TRUE)}. Every value is validated and the commands are built server-side."""
+        if key not in arubacfg.OPS:
+            return err("unknown operation", 404)
+        d = body()
+        return jsonify(arubacfg.run(dev_id, key, d.get("params") or {}, d.get("dry_run", True) is not False, request.user["username"]))
 
     @app.post("/api/lldp/push")
     @api()

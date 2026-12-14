@@ -297,9 +297,23 @@ views.device = async (el, id) => {
           h("button", { class: "pri", onclick: guard(async () => { const r = await api(`/devices/${id}/features/${x.key}`, "POST", { value: val.value, mode: mode.value, dry_run: dry.checked }); adoptResults(r); if (!r.dry_run) route(); }) }, "Run")));
     };
     body.append(h("div", { class: "mute", style: "margin-bottom:10px" }, `What can be configured on this ${f.driver} device. Changes are dry run first, the config is backed up before a real change, and every run is logged.`),
-      h("h2", {}, "Guided"), h("div", { class: "grid g2" }, f.wizards.map(w => h("div", { class: "card" }, h("b", {}, w.label), h("div", { class: "mute", style: "margin:4px 0 8px" }, w.desc),
+      h("h2", {}, "Guided"), h("div", { class: "grid g2" }, ...f.wizards.map(w => h("div", { class: "card" }, h("b", {}, w.label), h("div", { class: "mute", style: "margin:4px 0 8px" }, w.desc),
         w.supported ? h("button", { onclick: guard(wiz[w.action]) }, "Open") : h("span", { class: "mute" }, "Not supported by this driver")))),
-      h("h2", { style: "margin-top:16px" }, "Quick settings"), f.forms.map(formFeature));
+      h("h2", { style: "margin-top:16px" }, "Quick settings"), ...f.forms.map(formFeature));
+    const ar = await api(`/devices/${id}/aruba`).catch(() => null);
+    if (ar && ar.supported) {
+      const opCard = o => {
+        const ins = o.params.map(p => p.type === "select" ? h("select", { title: p.label }, p.options.map(x => h("option", { value: x }, x))) : h("input", { placeholder: p.label, title: p.label, "data-p": p.name }));
+        o.params.forEach((p, i) => ins[i].dataset.p = p.name);
+        const dry = h("input", { type: "checkbox", checked: true, style: "width:auto" });
+        return h("div", { class: "card", style: "margin-bottom:10px" }, h("div", { class: "bar", style: "margin:0 0 4px" }, h("b", {}, o.label), o.risky && pill("can affect connectivity", "warning")), h("div", { class: "mute", style: "margin-bottom:8px" }, o.desc),
+          h("div", { class: "bar", style: "margin:0" }, ...ins, h("label", { style: "display:flex;gap:6px" }, dry, "Dry run"),
+            h("button", { class: "pri", onclick: guard(async () => { const params = {}; ins.forEach(i => params[i.dataset.p] = i.value); const r = await api(`/devices/${id}/aruba/${o.key}`, "POST", { params, dry_run: dry.checked }); adoptResults(r); if (!r.dry_run) route(); }) }, "Run")));
+      };
+      body.append(h("h2", { style: "margin-top:22px" }, "Aruba switch configuration"),
+        h("div", { class: "mute", style: "margin-bottom:10px" }, `${ar.dialect === "cx" ? "AOS-CX" : "ArubaOS-Switch"} command set. Commands are built from validated fields and have not been verified on real hardware - always read the dry run first. Changes to ports, VLANs, routes or addresses can cut your connection to the switch; there is no automatic rollback (restore from the backup taken before each run).`),
+        ...ar.groups.map(g => h("details", { open: g.name === "System", style: "margin-bottom:10px" }, h("summary", { style: "cursor:pointer;font-weight:600;margin:6px 0" }, g.name + ` (${g.ops.length})`), ...g.ops.map(opCard))));
+    }
   } else if (tab === "config") {
     const bk = await api(`/devices/${id}/backups`);
     const view = h("div", {});
