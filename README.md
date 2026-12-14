@@ -75,13 +75,14 @@ NetHub talks to devices with SNMP (net-snmp tools) and SSH (paramiko). The drive
 | Driver | Monitor | Backup / push | Notes |
 |---|---|---|---|
 | `cisco_ios` | SNMP | SSH CLI | IOS / IOS-XE / NX-OS style prompts |
-| `delta_cli` | SNMP | SSH CLI | Assumes Cisco-like CLI (DVS/DMS) |
+| `delta_cli` | SNMP | SSH CLI | MulanV2 / FASTPATH-style CLI (`configure`) |
 | `quanta_cli` | SNMP | SSH CLI | QuantaMesh (FASTPATH/ICOS-style) |
 | `netgear_cli` | SNMP | SSH CLI | M-series. Web-only "Smart" switches: SNMP monitoring only (use a credential without username) |
 | `ubiquiti_edgeswitch` | SNMP | SSH CLI | |
 | `ubiquiti_edgeos` | SNMP or `/proc/net/dev` | SSH (vbash) | EdgeRouter |
 | `ubiquiti_unifi` | controller API | settings backup; import adopted devices | no push, by design |
 | `openwrt_ssh` | SSH or SNMP | `uci export` / `uci batch` | |
+| `opnsense` | REST API (no SNMP needed) | `config.xml` download; no push, by design | API key as username, secret as password. Interfaces + traffic, VLANs, ARP clients, gateway health. Needs read privileges (Diagnostics, Interfaces, Firmware, Backup). Backups contain secrets: restrict access |
 | `snmp`, `generic` | SNMP / ping | - | anything else |
 
 Command differences between firmware versions are handled per device without code. Put overrides in the device's **Variables**:
