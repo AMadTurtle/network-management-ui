@@ -61,6 +61,13 @@ IP of a device NetHub manages, UniFi devices read through their controller, and 
 button on a row (a switch or AP NetHub does not manage, say). **Not gear** reverses a wrong guess. The **Connections** page
 still shows everything.
 
+## Interfaces tab
+
+**Interfaces** shows every configured device as a collapsible section with all of its ports: admin and link state, speed,
+in/out rate, new and total errors and discards. Search by port or description, filter to down / errored / disabled ports, and
+export CSV. Devices with no interface data are still listed, with the reason (no SNMP credential yet, or a reachability-only
+device type).
+
 ## Platform support (read this)
 
 NetHub talks to devices with SNMP (net-snmp tools) and SSH (paramiko). The driver for each platform is a small Python class; these are **best-effort and need a smoke test against your real firmware**:

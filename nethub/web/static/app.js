@@ -476,6 +476,42 @@ views.wifi = async el => {
       { h: "", f: x => canEdit && h("button", { onclick: () => radioForm(x) }, "Edit…") }], r.radios, { empty: "No radios found." }));
 };
 
+views.interfaces = async el => {
+  const r = await api("/interfaces"), f = S.if_ || (S.if_ = { q: "", show: "all" }), open = new Set(S.ifopen || []), box = h("div", {});
+  const allOpen = () => S.ifall === true;
+  const draw = () => {
+    const q = f.q.toLowerCase();
+    const keep = i => (f.show === "all" || (f.show === "down" && i.oper !== 1 && i.admin === 1) || (f.show === "up" && i.oper === 1) || (f.show === "errors" && i.err_delta > 0) || (f.show === "disabled" && i.admin !== 1))
+      && (!q || [i.name, i.alias].some(x => (x || "").toLowerCase().includes(q)));
+    const secs = r.devices.map(d => ({ d, rows: d.interfaces.filter(keep) })).filter(x => (!q && f.show === "all") ? true : x.rows.length || (q && x.d.name.toLowerCase().includes(q)));
+    box.replaceChildren(...(secs.length ? secs.map(({ d, rows }) => {
+      const isOpen = allOpen() || open.has(d.id) || ((q || f.show !== "all") && rows.length > 0);
+      const head = h("div", { class: "bar click", style: "margin:0;padding:10px 12px;cursor:pointer;gap:12px", onclick: () => { isOpen && !allOpen() && !(q || f.show !== "all") ? open.delete(d.id) : open.add(d.id); S.ifall = false; S.ifopen = [...open]; draw(); } },
+        h("span", { class: "mono" }, isOpen ? "▾" : "▸"), dot(d.status), h("a", { href: "#/device/" + d.id, onclick: e => e.stopPropagation() }, h("b", {}, d.name)), h("span", { class: "mono mute" }, d.host), h("span", { class: "mute" }, d.vendor || ""),
+        h("span", { class: "sp" }),
+        d.interfaces.length ? h("span", { class: "mute" }, `${d.interfaces.length} port${d.interfaces.length == 1 ? "" : "s"} · ${d.up} up`, d.down ? h("span", { class: "err" }, ` · ${d.down} down`) : "", d.errors ? h("span", { class: "err" }, ` · ${d.errors} new errors`) : "")
+          : pill(d.supported ? "no data yet" : "not available", d.supported ? "warning" : ""));
+      const body = !isOpen ? null : rows.length ? table([{ h: "Port", f: i => i.name }, { h: "Description", f: i => i.alias || "" }, { h: "Admin", f: i => i.admin === 1 ? "up" : "down" },
+        { h: "Link", f: i => h("span", {}, dot(i.oper === 1 ? "up" : i.admin === 1 ? "down" : ""), i.oper === 1 ? "up" : "down") }, { h: "Speed", num: 1, f: i => i.speed_mbps ? i.speed_mbps + " Mb" : "–" },
+        { h: "In", num: 1, f: i => fmt.bps(i.in_bps) }, { h: "Out", num: 1, f: i => fmt.bps(i.out_bps) }, { h: "New errors", num: 1, f: i => i.err_delta ? h("span", { class: "err" }, i.err_delta) : 0 },
+        { h: "Total errors", num: 1, f: i => i.err_total }, { h: "Discards", num: 1, f: i => i.in_discards + i.out_discards }], rows)
+        : h("div", { class: "empty" }, d.interfaces.length ? "No port matches the filter." : d.supported ? (d.last_error ? "No interface data yet: " + d.last_error : "No interface data yet. Check the SNMP credential, then poll the device.") : "This device type has no interface statistics (it is monitored for reachability only).");
+      return h("div", { class: "card", style: "margin-bottom:10px;padding:0" }, head, body && h("div", { style: "padding:0 12px 12px" }, body));
+    }) : [h("div", { class: "empty card" }, "Nothing matches.")]));
+  };
+  const total = r.devices.reduce((a, d) => a + d.interfaces.length, 0), up = r.devices.reduce((a, d) => a + d.up, 0), down = r.devices.reduce((a, d) => a + d.down, 0);
+  const csv = () => {
+    const rows = [["device", "host", "port", "description", "admin", "link", "speed_mbps", "in_bps", "out_bps", "new_errors", "total_errors", "discards"], ...r.devices.flatMap(d => d.interfaces.map(i => [d.name, d.host, i.name, i.alias, i.admin === 1 ? "up" : "down", i.oper === 1 ? "up" : "down", i.speed_mbps, Math.round(i.in_bps || 0), Math.round(i.out_bps || 0), i.err_delta, i.err_total, i.in_discards + i.out_discards]))];
+    const text = rows.map(x => x.map(v => { v = v == null ? "" : String(v); if (/^[=+\-@]/.test(v)) v = "'" + v; return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(",")).join("\n");
+    const a = h("a", { href: URL.createObjectURL(new Blob([text], { type: "text/csv" })), download: "nethub-interfaces.csv" }); document.body.append(a); a.click(); a.remove();
+  };
+  el.append(h("h1", {}, "Interfaces"), h("div", { class: "sub" }, `${total} interface${total == 1 ? "" : "s"} on ${r.devices.length} device${r.devices.length == 1 ? "" : "s"}: ${up} up, ${down} down (enabled but no link). Updated every poll.`),
+    h("div", { class: "bar" }, h("input", { type: "search", placeholder: "Search port or description…", value: f.q, oninput: e => { f.q = e.target.value; draw(); } }),
+      h("select", { onchange: e => { f.show = e.target.value; draw(); } }, [["all", "All ports"], ["up", "Link up"], ["down", "Down (enabled, no link)"], ["errors", "With new errors"], ["disabled", "Admin disabled"]].map(([v, l]) => h("option", { value: v, selected: f.show === v }, l))),
+      h("span", { class: "sp" }), h("button", { onclick: () => { S.ifall = !S.ifall; if (!S.ifall) { open.clear(); S.ifopen = []; } draw(); } }, "Expand / collapse all"), h("button", { onclick: csv }, "Export CSV")), box);
+  draw();
+};
+
 views.snmp = async el => {
   const r = await api("/snmp");
   const ids = () => [...el.querySelectorAll("input[data-id]:checked")].map(i => +i.dataset.id);
@@ -501,7 +537,7 @@ views.snmp = async el => {
 };
 
 /* ---------- shell / routing ---------- */
-const NAV = [["dashboard", "Overview"], ["devices", "Devices"], ["clients", "Clients"], ["connections", "Connections"], ["vlans", "VLANs"], ["wifi", "WiFi"], ["snmp", "SNMP"], ["events", "Events"], ["config", "Configuration"], ["discovery", "Discovery"], ["settings", "Settings"]];
+const NAV = [["dashboard", "Overview"], ["devices", "Devices"], ["clients", "Clients"], ["connections", "Connections"], ["interfaces", "Interfaces"], ["vlans", "VLANs"], ["wifi", "WiFi"], ["snmp", "SNMP"], ["events", "Events"], ["config", "Configuration"], ["discovery", "Discovery"], ["settings", "Settings"]];
 function go(p) { location.hash = "#/" + p; }
 let seq = 0;
 async function route() {
@@ -519,7 +555,7 @@ function shell() {
     NAV.map(([r, l]) => h("a", { href: "#/" + r, "data-r": r }, l, r === "events" && h("span", { class: "badge", id: "badge", style: "display:none" }))), h("div", { class: "sp" }),
     h("div", { class: "who" }, S.user.username + " · " + S.user.role), h("a", { href: "#", onclick: async e => { e.preventDefault(); await api("/logout", "POST"); S.user = null; boot(); } }, "Sign out")), h("main", {})));
   clearInterval(S.timer);
-  S.timer = setInterval(() => { if (!document.hidden && !document.querySelector(".modal") && !document.activeElement?.matches("input,textarea") && ["dashboard", "devices", "events", "device", "connections"].includes((location.hash.slice(2) || "dashboard").split(/[/?]/)[0])) route(); refreshBadge(); }, 20000);
+  S.timer = setInterval(() => { if (!document.hidden && !document.querySelector(".modal") && !document.activeElement?.matches("input,textarea") && ["dashboard", "devices", "events", "device", "connections", "interfaces"].includes((location.hash.slice(2) || "dashboard").split(/[/?]/)[0])) route(); refreshBadge(); }, 20000);
   route(); refreshBadge();
 }
 function loginView() {

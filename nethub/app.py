@@ -241,6 +241,25 @@ def create_app():
         db.ex("DELETE FROM devices WHERE id=?", (i,))
         return jsonify(ok=True)
 
+    @app.get("/api/interfaces")
+    @api()
+    def interfaces_all():
+        """Every configured device with its interfaces (devices without interface data are included, with the reason)."""
+        by = {}
+        for r in db.q("SELECT * FROM interfaces ORDER BY device_id, ifindex"):
+            by.setdefault(r["device_id"], []).append(r)
+        out = []
+        for d in db.q("SELECT id, name, host, vendor, model, status, driver, enabled, last_error, last_poll, site FROM devices ORDER BY name COLLATE NOCASE"):
+            ifs = by.get(d["id"], [])
+            try:
+                can = "interfaces" in core.make_driver(core.load_device(d["id"])).caps()
+            except Exception:
+                can = False
+            out.append(dict(d, interfaces=ifs, supported=can, up=sum(1 for i in ifs if i["oper"] == 1),
+                            down=sum(1 for i in ifs if i["oper"] != 1 and i["admin"] == 1),
+                            errors=sum(i["err_delta"] or 0 for i in ifs)))
+        return jsonify(devices=out)
+
     @app.get("/api/devices/<int:i>/interfaces")
     @api()
     def device_ifaces(i):

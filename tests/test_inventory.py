@@ -90,3 +90,15 @@ _db.ex("INSERT INTO client_flags(mac,infra,ts) VALUES('aa:aa:aa:00:00:01',0,1)")
 _macs = {x["mac"] for x in _c.merged_clients(infra="hide")["items"]}
 assert "aa:aa:aa:00:00:03" not in _macs and "aa:aa:aa:00:00:01" in _macs
 print("clients tab / network-gear filter PASS")
+
+# ---- /api/interfaces: every device, with or without interface data ----
+from nethub import db as _d2
+_d2.ex("INSERT INTO devices(name,host,vendor,driver,vars,created) VALUES('ifplain','10.88.0.1','x','generic','{}',1)")
+_d2.ex("INSERT INTO devices(name,host,vendor,driver,vars,created) VALUES('ifsw','10.88.0.2','x','cisco_ios','{}',1)")
+_d2.ex("INSERT INTO interfaces(device_id,ifindex,name,alias,admin,oper,speed_mbps,in_octets,out_octets,in_errors,out_errors,in_discards,out_discards,in_bps,out_bps,err_delta,err_total,updated) "
+       "SELECT id,1,'Gi1','',1,2,1000,0,0,0,0,0,0,0,0,3,3,1 FROM devices WHERE name='ifsw'")
+_r = {d["name"]: d for d in c.get("/api/interfaces").json["devices"]}
+assert _r["ifsw"]["supported"] and len(_r["ifsw"]["interfaces"]) == 1 and _r["ifsw"]["down"] == 1 and _r["ifsw"]["errors"] == 3, _r["ifsw"]
+assert not _r["ifplain"]["supported"] and _r["ifplain"]["interfaces"] == []          # listed, with the reason it has no ports
+assert v.get("/api/interfaces").status_code in (200, 401)
+print("interfaces page API PASS")
