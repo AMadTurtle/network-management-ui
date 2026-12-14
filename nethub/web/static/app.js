@@ -120,6 +120,12 @@ function vlanSyncForm(plan) {
       }) }, "Run"))));
   document.body.append(ov);
 }
+function nbCell(r) {
+  const n = r.neighbors || [];
+  if (!n.length) return "";
+  return h("span", {}, ...n.flatMap((x, k) => [k ? h("br") : null,
+    h("span", { title: [x.proto.toUpperCase(), x.descr, x.chassis].filter(Boolean).join(" · ") }, (x.name || x.chassis || "?") + (x.port ? " (" + x.port + ")" : ""))]));
+}
 function adoptResults(r) {
   const close = () => ov.remove(), cls = s => s === "ok" ? "up" : s === "dry" ? "info" : s === "unverified" ? "warning" : "down";
   const ov = h("div", { class: "modal", onmousedown: e => e.target === ov && close() }, h("div", { class: "box", style: "width:min(780px,100%)" },
@@ -251,7 +257,7 @@ views.device = async (el, id) => {
         h("div", { class: "card" }, h("h2", {}, "Latency"), chart(lat, { unit: v => v.toFixed(0) + "ms" })), h("div", { class: "card" }, h("h2", {}, "Errors"), chart(er, { unit: v => Math.round(v) }))));
   } else if (tab === "interfaces") {
     const ifs = await api(`/devices/${id}/interfaces`);
-    body.append(table([{ h: "Port", f: r => r.name }, { h: "Description", f: r => r.alias || "" }, { h: "Admin", f: r => r.admin === 1 ? "up" : "down" }, { h: "Link", f: r => h("span", {}, dot(r.oper === 1 ? "up" : r.admin === 1 ? "down" : ""), r.oper === 1 ? "up" : "down") },
+    body.append(table([{ h: "Port", f: r => r.name }, { h: "Description", f: r => r.alias || "" }, { h: "Neighbor", cls: "wrap", f: r => nbCell(r) }, { h: "Admin", f: r => r.admin === 1 ? "up" : "down" }, { h: "Link", f: r => h("span", {}, dot(r.oper === 1 ? "up" : r.admin === 1 ? "down" : ""), r.oper === 1 ? "up" : "down") },
       { h: "Speed", num: 1, f: r => r.speed_mbps ? r.speed_mbps + " Mb" : "–" }, { h: "In", num: 1, f: r => fmt.bps(r.in_bps) }, { h: "Out", num: 1, f: r => fmt.bps(r.out_bps) },
       { h: "New errors", num: 1, f: r => r.err_delta ? h("span", { class: "err" }, r.err_delta) : 0 }, { h: "Total errors", num: 1, f: r => r.err_total }, { h: "Discards", num: 1, f: r => r.in_discards + r.out_discards }],
       ifs, { empty: d.caps.includes("interfaces") ? "No interface data yet. Check SNMP credentials, then press Poll now." : "This driver has no interface statistics." }));
@@ -534,7 +540,7 @@ views.interfaces = async el => {
         h("span", { class: "sp" }),
         d.interfaces.length ? h("span", { class: "mute" }, `${d.interfaces.length} port${d.interfaces.length == 1 ? "" : "s"} · ${d.up} up`, d.down ? h("span", { class: "err" }, ` · ${d.down} down`) : "", d.errors ? h("span", { class: "err" }, ` · ${d.errors} new errors`) : "")
           : pill(d.supported ? "no data yet" : "not available", d.supported ? "warning" : ""));
-      const body = !isOpen ? null : rows.length ? table([{ h: "Port", f: i => i.name }, { h: "Description", f: i => i.alias || "" }, { h: "Admin", f: i => i.admin === 1 ? "up" : "down" },
+      const body = !isOpen ? null : rows.length ? table([{ h: "Port", f: i => i.name }, { h: "Description", f: i => i.alias || "" }, { h: "Neighbor", cls: "wrap", f: i => nbCell(i) }, { h: "Admin", f: i => i.admin === 1 ? "up" : "down" },
         { h: "Link", f: i => h("span", {}, dot(i.oper === 1 ? "up" : i.admin === 1 ? "down" : ""), i.oper === 1 ? "up" : "down") }, { h: "Speed", num: 1, f: i => i.speed_mbps ? i.speed_mbps + " Mb" : "–" },
         { h: "In", num: 1, f: i => fmt.bps(i.in_bps) }, { h: "Out", num: 1, f: i => fmt.bps(i.out_bps) }, { h: "New errors", num: 1, f: i => i.err_delta ? h("span", { class: "err" }, i.err_delta) : 0 },
         { h: "Total errors", num: 1, f: i => i.err_total }, { h: "Discards", num: 1, f: i => i.in_discards + i.out_discards }], rows)
@@ -555,6 +561,24 @@ views.interfaces = async el => {
   draw();
 };
 
+function exportSnmp() {
+  const admin = S.user.role === "admin";
+  modal("Export SNMP settings", [
+    { name: "format", label: "What to export", type: "select", value: "netbox-devices", options: [
+      { value: "netbox-fields", label: "1. NetBox custom fields (CSV) - import this first" }, { value: "netbox-devices", label: "2. NetBox devices with SNMP custom fields (CSV)" }, { value: "json", label: "JSON (scripts / NetBox API)" }] },
+    { name: "netbox", label: "NetBox version (custom-field CSV column name)", type: "select", value: "4", options: [{ value: "4", label: "4.x (object_types)" }, { value: "3", label: "3.x (content_types)" }] },
+    { name: "role", label: "Device role (must exist in NetBox)", value: "network-device" },
+    { name: "device_type", label: "Device type used when a device has no model (must exist in NetBox)", placeholder: "unknown" },
+    { name: "site", label: "Site used when a device has none (must exist in NetBox)", placeholder: "unknown" },
+    { name: "all", label: "Include devices that have no SNMP credential", type: "checkbox" },
+    admin && { name: "secrets", label: "Include secrets (community strings, v3 passphrases) - stored in plain text in the file; the export is logged", type: "checkbox" },
+  ].filter(Boolean), v => {
+    const q = new URLSearchParams({ format: v.format, netbox: v.netbox, role: v.role, device_type: v.device_type, site: v.site, all: v.all ? "1" : "0", secrets: v.secrets ? "1" : "0" });
+    const a = h("a", { href: "/api/export/snmp?" + q, download: "" }); document.body.append(a); a.click(); a.remove();
+    toast("Export downloading" + (v.secrets ? " - it contains secrets, handle with care" : ""));
+  }, "Download", h("p", { class: "mute" }, "NetBox has no built-in SNMP fields, so settings are exported as custom fields on devices (cf_snmp_*). Secrets are left out unless you tick the box."));
+}
+
 views.snmp = async el => {
   const r = await api("/snmp");
   const ids = () => [...el.querySelectorAll("input[data-id]:checked")].map(i => +i.dataset.id);
@@ -570,7 +594,7 @@ views.snmp = async el => {
       h("button", { onclick: () => { const sel = ids(); if (!sel.length) return toast("Tick the devices first", true);
         modal(`Assign credential to ${sel.length} device(s)`, [{ name: "cred_id", label: "Credential", type: "select", options: creds.map(c => ({ value: c.id, label: c.name })) }],
           async v => { await api("/devices/bulk", "POST", { ids: sel, cred_id: +v.cred_id }); toast("Updated"); route(); }); } }, "Assign credential to selected…"),
-      h("span", { class: "sp" }), h("button", { onclick: () => go("settings") }, "Manage credentials"), h("button", { onclick: () => go("config") }, "Push SNMP settings…")),
+      h("span", { class: "sp" }), h("button", { onclick: () => exportSnmp() }, "Export for NetBox…"), h("button", { onclick: () => go("settings") }, "Manage credentials"), h("button", { onclick: () => go("config") }, "Push SNMP settings…")),
     table([{ h: "", f: d => h("input", { type: "checkbox", "data-id": d.id, onclick: e => e.stopPropagation() }) }, { h: "Device", f: d => h("span", {}, dot(state(d)), d.name) }, { h: "Address", cls: "mono", f: d => d.host },
       { h: "Credential", f: d => d.cred_name || h("span", { class: "mute" }, "none") }, { h: "SNMP", f: d => !d.can_snmp ? h("span", { class: "mute" }, "n/a for this driver") : d.snmp_enabled ? `v${d.version} · ${d.auth}` : h("span", { class: "mute" }, "not configured") },
       { h: "sysName", f: d => d.sysname || "–" }, { h: "Location", f: d => d.location || "–" }, { h: "Contact", f: d => d.contact || "–" },

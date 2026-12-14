@@ -87,6 +87,22 @@ def port_rows(d, wan_info=None):
     return rows
 
 
+def unifi_neighbors(d):
+    """LLDP neighbours from a UniFi device's lldp_table (field names vary a little between firmware versions)."""
+    by_idx = {int(p.get("port_idx") or 0): port_label(p) for p in d.get("port_table") or []}
+    rows = []
+    for e in d.get("lldp_table") or []:
+        if not isinstance(e, dict):
+            continue
+        idx = e.get("local_port_idx")
+        port = by_idx.get(int(idx)) if str(idx or "").isdigit() else None
+        port = port or e.get("local_port_name") or (f"Port {idx}" if idx is not None else "")
+        rows.append({"port": str(port), "proto": "lldp", "name": e.get("chassis_name") or e.get("chassis_descr") or e.get("chassis_id") or "",
+                     "remote_port": e.get("port_id") or e.get("port_descr") or "", "descr": str(e.get("chassis_descr") or "")[:200],
+                     "chassis": e.get("chassis_id") or ""})
+    return rows
+
+
 def find_gateway(devs, host):
     """The UniFi gateway (UDM / UDM Pro / UCG / USG / UXG): the device at the controller's own address, else the first gateway."""
     for d in devs:
@@ -127,7 +143,7 @@ class UnifiDevice(Driver):
     key, vendor, label = "unifi_device", "Ubiquiti", "UniFi switch / gateway / AP (read through the controller)"
     notes = ("Needs device vars {\"controller\": <id of the UniFi controller device in NetHub>, \"unifi_mac\": \"aa:bb:..\"}. "
              "'Import adopted devices' on the controller sets these up for you. No SNMP needed.")
-    capabilities = {"interfaces", "vlans"}
+    capabilities = {"interfaces", "vlans", "neighbors"}
 
     def _controller(self):
         from .. import core                      # late import: core imports the drivers package
@@ -156,6 +172,9 @@ class UnifiDevice(Driver):
     def interfaces(self):
         d, snap = self._me()
         return port_rows(d, wan_labels(d) if d.get("wan1") else None)
+
+    def neighbors(self):
+        return unifi_neighbors(self._me()[0])
 
     def vlans(self):
         d, snap = self._me()

@@ -244,7 +244,7 @@ class CliSession:
 class CliDriver(Driver):
     """Base for Cisco-style shells. Every command below can be overridden per device through
     device vars (e.g. {"cli_save_cmd": "copy running-config startup-config"})."""
-    capabilities = {"snmp", "interfaces", "backup", "push", "vlans", "clients", "snmp_setup"}
+    capabilities = {"snmp", "interfaces", "backup", "push", "vlans", "clients", "snmp_setup", "neighbors"}
     snmp_ro = "ro"          # keyword for a read-only community
     snmp_quote = False      # FASTPATH-style CLIs want quotes around free text
     snmp_v3 = False         # v3 user/group syntax is only implemented for IOS-style CLIs

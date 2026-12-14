@@ -11,7 +11,7 @@ from .base import Driver, DriverError
 class Demo(Driver):
     key, vendor, label = "demo", "Demo", "Simulated device"
     notes = "Generates fake counters, errors and a fake config. Safe for trying out the panel."
-    capabilities = {"snmp", "interfaces", "backup", "push", "vlans", "clients", "snmp_setup", "wifi", "wan"}
+    capabilities = {"snmp", "interfaces", "backup", "push", "vlans", "clients", "snmp_setup", "wifi", "wan", "neighbors"}
     _cfg = {}
 
     def _rng(self):
@@ -54,6 +54,11 @@ class Demo(Driver):
                          "ip": f"10.10.{i}.{20 + n}", "hostname": f"host-{i}-{n}"})
         rows.append({"mac": "de:ad:be:ef:00:01", "kind": "wired", "port": "Gi1/0/1", "vlan": 10})
         return rows
+
+    def neighbors(self):
+        i = self.dev["id"]
+        return [{"port": "Gi1/0/1", "proto": "lldp", "name": f"core-sw{i % 3 + 1}", "remote_port": f"Te1/0/{i}", "descr": "Demo core switch", "chassis": "00:1a:2b:00:00:01"},
+                {"port": "Gi1/0/2", "proto": "lldp", "name": f"ap-{i}", "remote_port": "eth0", "descr": "Access point", "chassis": "00:1a:2b:00:00:02"}]
 
     def wan(self):
         return {"gateway": self.dev["name"], "model": "UDMPRO", "wans": [

@@ -69,6 +69,12 @@ class Driver:
             return None
         return snmp.vlans(self.cred, self.host, self.settings.get("snmp_timeout", 3) * 2)
 
+    def neighbors(self):
+        """LLDP/CDP neighbours: [{port, proto, name, remote_port, descr, chassis}]. None = needs SNMP credentials."""
+        if not self.has_snmp():
+            return None
+        return snmp.neighbors(self.cred, self.host, self.settings.get("snmp_timeout", 3))
+
     def clients(self):
         """Connected clients: [{mac, kind: wired|wireless|arp, ip?, hostname?, port?, vlan?, ssid?, signal?}].
         None = not available for this device."""

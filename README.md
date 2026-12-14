@@ -151,3 +151,24 @@ sudo ./install.sh --uninstall [--purge]
 ```
 
 On Proxmox: a small VM (2 vCPU / 2 GB / 16 GB) or an LXC container with Ubuntu 26.04 is plenty. Give it an interface on your management VLAN.
+
+
+## LLDP / CDP neighbors
+
+The Interfaces page and each device's Interfaces tab show the neighbor seen on every port (remote system name, remote port; hover for
+description and chassis ID). Collected every 5 minutes over SNMP from the LLDP-MIB (CDP as a fallback on Cisco gear) and, for UniFi
+devices, from the controller's `lldp_table`. OpenWrt / OPNsense only show neighbors if they run `lldpd` with its SNMP agent.
+Switches must have LLDP enabled (it is on by default on most; on ArubaOS-CX / Cisco check `lldp run`).
+
+## Export SNMP settings for NetBox
+
+SNMP page -> **Export for NetBox...** (or `GET /api/export/snmp?format=...`). NetBox has no native SNMP fields, so settings travel as
+custom fields (`cf_snmp_*`) on devices:
+
+1. `netbox-fields` - custom field definitions CSV (import under Customization -> Custom Fields; NetBox 4.x `object_types`, 3.x `content_types`).
+2. `netbox-devices` - devices CSV with the SNMP custom fields (Devices -> Import). NetBox requires role, device type and site to
+   already exist; the dialog lets you set defaults used when a device has no model/site.
+3. `json` - everything, for scripts or the NetBox API.
+
+Secrets (communities, v3 passphrases) are **not** exported unless an admin ticks "Include secrets"; that export is logged as a
+warning event. Cells that start with `= + - @` are prefixed with `'` so spreadsheets cannot run them as formulas.

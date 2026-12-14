@@ -197,3 +197,72 @@ def arp(cred, host, timeout=3):
         if len(p) == 5 and len(b) == 6 and any(b):
             rows.append({"ip": ".".join(p[1:]), "mac": ":".join("%02x" % x for x in b), "port": names.get(int(p[0]), f"if{p[0]}")})
     return rows
+
+
+# ---- LLDP / CDP neighbours ---------------------------------------------------------------------
+LLDP_REM = "1.0.8802.1.1.2.1.4.1.1"      # lldpRemTable: .5 chassisId .7 portId .8 portDesc .9 sysName .10 sysDesc (index timeMark.localPort.idx)
+LLDP_LOC = "1.0.8802.1.1.2.1.3.7.1"      # lldpLocPortTable: .3 portId .4 portDesc
+CDP = "1.3.6.1.4.1.9.9.23.1.2.1.1"       # cdpCacheTable: .4 address .6 deviceId .7 devicePort .8 platform (index ifIndex.n)
+
+
+def _id_text(v, subtype, mac_subtypes):
+    """Decode an LLDP chassis/port id that was walked as hex: MAC subtype -> aa:bb:.., printable -> text."""
+    b = hex_bytes(v)
+    if not b:
+        return (v or "").strip()
+    if subtype in mac_subtypes and len(b) == 6:
+        return ":".join("%02x" % x for x in b)
+    if all(32 <= x < 127 for x in b):
+        return bytes(b).decode()
+    return ":".join("%02x" % x for x in b)
+
+
+def parse_lldp(txt, hexed, loc, ifnames):
+    """txt/hexed/loc: raw walks (text / hex mode / lldpLocPortTable). ifnames: {ifIndex: name}. -> [{port, proto, name, remote_port, descr, chassis}]"""
+    sysname, sysdesc, portdesc = (table(txt, f"{LLDP_REM}.{c}") for c in (9, 10, 8))
+    chassis, portid = table(hexed, f"{LLDP_REM}.5"), table(hexed, f"{LLDP_REM}.7")
+    csub, psub = table(txt, f"{LLDP_REM}.4"), table(txt, f"{LLDP_REM}.6")
+    loc_desc, loc_id = table(loc, f"{LLDP_LOC}.4"), table(loc, f"{LLDP_LOC}.3")
+    by_name = set(ifnames.values())
+    rows = []
+    for idx in sorted(set(chassis) | set(sysname) | set(portid), key=_natkey):
+        parts = idx.split(".")
+        if len(parts) < 3:
+            continue
+        lp = parts[1]
+        port = next((n for n in (loc_desc.get(lp), loc_id.get(lp)) if n and n in by_name), None) or ifnames.get(_int(lp)) or loc_desc.get(lp) or f"port{lp}"
+        rid = _id_text(portid.get(idx), _int(psub.get(idx)), {3})
+        rows.append({"port": port, "proto": "lldp", "name": sysname.get(idx) or "", "remote_port": portdesc.get(idx) or rid,
+                     "descr": (sysdesc.get(idx) or "")[:200], "chassis": _id_text(chassis.get(idx), _int(csub.get(idx)), {4})})
+    return rows
+
+
+def parse_cdp(raw, ifnames):
+    dev, port, plat, addr = (table(raw, f"{CDP}.{c}") for c in (6, 7, 8, 4))
+    rows = []
+    for idx, name in dev.items():
+        ifi = _int(idx.split(".")[0])
+        b = hex_bytes(addr.get(idx))
+        rows.append({"port": ifnames.get(ifi, f"if{ifi}"), "proto": "cdp", "name": name, "remote_port": port.get(idx, ""),
+                     "descr": plat.get(idx, ""), "chassis": ".".join(map(str, b)) if len(b) == 4 else ""})
+    return rows
+
+
+def neighbors(cred, host, timeout=3):
+    t = timeout * 2
+    ifnames = {int(k): v for k, v in table(walk(cred, host, [IFNAME], t), IFNAME).items() if k.isdigit()}
+    rows = []
+    try:
+        txt = walk(cred, host, [LLDP_REM], t)
+        if txt:
+            hexed = walk(cred, host, [f"{LLDP_REM}.5", f"{LLDP_REM}.7"], t, hexfmt=True)
+            rows += parse_lldp(txt, hexed, walk(cred, host, [LLDP_LOC], t), ifnames)
+    except SnmpError:
+        pass
+    try:
+        cdp = walk(cred, host, [CDP], t)
+        have = {(r["port"], r["name"]) for r in rows}
+        rows += [r for r in parse_cdp(cdp, ifnames) if (r["port"], r["name"]) not in have]
+    except SnmpError:
+        pass
+    return rows

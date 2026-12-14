@@ -179,7 +179,7 @@ def mask_lines(lines, spec):
 
 
 class LinuxDriver(Driver):
-    capabilities = {"snmp", "interfaces", "backup", "push", "vlans", "clients", "snmp_setup"}
+    capabilities = {"snmp", "interfaces", "backup", "push", "vlans", "clients", "snmp_setup", "neighbors"}
     leases_file = None
 
     def clients(self):

@@ -6,7 +6,7 @@ import time
 
 from . import db
 
-INTERVALS = {"vlans": 900, "clients": 300}     # seconds between collections per device
+INTERVALS = {"vlans": 900, "clients": 300, "neighbors": 300}     # seconds between collections per device
 UPLINK_MACS = 24                               # a wired port that has learned >= this many MACs is treated as an uplink/trunk
 
 
@@ -28,6 +28,24 @@ def store_vlans(dev_id, rows):
         c.executemany("INSERT OR REPLACE INTO vlans(device_id,vlan_id,name,tagged,untagged,updated) VALUES(?,?,?,?,?,?)",
                       [(dev_id, int(r["vlan_id"]), r.get("name", ""), json.dumps(r.get("tagged", [])),
                         json.dumps(r.get("untagged", [])), now) for r in rows])
+
+
+def store_neighbors(dev_id, rows):
+    now = time.time()
+    with db.tx() as c:
+        c.execute("DELETE FROM neighbors WHERE device_id=?", (dev_id,))
+        c.executemany("INSERT INTO neighbors(device_id,port,proto,remote_name,remote_port,remote_descr,remote_chassis,updated) VALUES(?,?,?,?,?,?,?,?)",
+                      [(dev_id, r["port"], r.get("proto", "lldp"), r.get("name", ""), r.get("remote_port", ""), r.get("descr", ""), r.get("chassis", ""), now) for r in rows])
+    return len(rows)
+
+
+def neighbors_by_port(dev_id=None):
+    """{device_id: {port: [neighbour, ...]}}"""
+    out = {}
+    for r in db.q("SELECT * FROM neighbors" + (" WHERE device_id=?" if dev_id else "") + " ORDER BY device_id, port", (dev_id,) if dev_id else ()):
+        out.setdefault(r["device_id"], {}).setdefault(r["port"], []).append(
+            {"proto": r["proto"], "name": r["remote_name"], "port": r["remote_port"], "descr": r["remote_descr"], "chassis": r["remote_chassis"]})
+    return out
 
 
 def store_clients(dev_id, rows):
@@ -66,7 +84,7 @@ def collect(dev, drv, kinds=None, force=False):
                 report[kind] = "needs SNMP credentials"
                 continue
             n = len(rows)
-            (store_vlans if kind == "vlans" else store_clients)(dev["id"], rows)
+            {"vlans": store_vlans, "clients": store_clients, "neighbors": store_neighbors}[kind](dev["id"], rows)
             _state(dev["id"], kind, 1, None, n)
             report[kind] = n
         except Exception as e:

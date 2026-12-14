@@ -13,7 +13,7 @@ from pathlib import Path
 from flask import Flask, Response, jsonify, request, send_from_directory, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from . import __version__, adopt, collect, config, core, crypto, db, drivers, monitor, notify, vlansync, wifi
+from . import __version__, adopt, collect, config, core, crypto, db, drivers, export, monitor, notify, vlansync, wifi
 
 WEB = Path(__file__).parent / "web"
 CRED_PUBLIC = ("username", "snmp_version", "snmp_user", "snmp_port", "ssh_port", "snmp_level",
@@ -248,9 +248,9 @@ def create_app():
         by = {}
         for r in db.q("SELECT * FROM interfaces ORDER BY device_id, ifindex"):
             by.setdefault(r["device_id"], []).append(r)
-        out = []
+        out, nb = [], collect.neighbors_by_port()
         for d in db.q("SELECT id, name, host, vendor, model, status, driver, enabled, last_error, last_poll, site FROM devices ORDER BY name COLLATE NOCASE"):
-            ifs = by.get(d["id"], [])
+            ifs = [dict(i, neighbors=nb.get(d["id"], {}).get(i["name"], [])) for i in by.get(d["id"], [])]
             try:
                 can = "interfaces" in core.make_driver(core.load_device(d["id"])).caps()
             except Exception:
@@ -277,7 +277,8 @@ def create_app():
     @app.get("/api/devices/<int:i>/interfaces")
     @api()
     def device_ifaces(i):
-        return jsonify(db.q("SELECT * FROM interfaces WHERE device_id=? ORDER BY ifindex", (i,)))
+        nb = collect.neighbors_by_port(i).get(i, {})
+        return jsonify([dict(r, neighbors=nb.get(r["name"], [])) for r in db.q("SELECT * FROM interfaces WHERE device_id=? ORDER BY ifindex", (i,))])
 
     @app.get("/api/devices/<int:i>/metrics")
     @api()
@@ -690,7 +691,7 @@ def create_app():
     def collect_now():
         """Collect now for one device (device_id) or all collectable devices. kinds: vlans, clients."""
         d = body()
-        kinds = [k for k in d.get("kinds", ["vlans", "clients"]) if k in collect.INTERVALS]
+        kinds = [k for k in d.get("kinds", ["vlans", "clients", "neighbors"]) if k in collect.INTERVALS]
         ids = [int(d["device_id"])] if d.get("device_id") else [r["id"] for r in db.q("SELECT id FROM devices WHERE enabled=1 AND status!='down'")]
 
         def one(i):
@@ -722,6 +723,23 @@ def create_app():
         for c in creds.values():
             c["devices"] = sum(1 for r in rows if r["cred_id"] == c["id"])
         return jsonify(devices=rows, credentials=[c for c in creds.values() if c["snmp"]])
+
+    @app.get("/api/export/snmp")
+    @api()
+    def export_snmp():
+        """SNMP settings for NetBox. Secrets are only included for admins who explicitly ask (and that is logged)."""
+        a = request.args
+        secrets_on = a.get("secrets") == "1"
+        if secrets_on and request.user["role"] != "admin":
+            return err("only admins can export secrets", 403)
+        try:
+            text, name, mime = export.build(a.get("format", "netbox-devices"), secrets_on, a.get("all") != "1", a.get("netbox", "4"),
+                                            a.get("role") or "network-device", a.get("device_type", ""), a.get("site", ""))
+        except ValueError as e:
+            return err(str(e))
+        if secrets_on:
+            db.add_event(None, "warning", "export_secrets", f"{request.user.get('username', '?')} exported SNMP settings including secrets ({a.get('format', 'netbox-devices')})")
+        return Response(text, mimetype=mime, headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
 
     def snmp_test_one(i):
         dev = core.load_device(i)

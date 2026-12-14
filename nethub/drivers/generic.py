@@ -13,4 +13,4 @@ class Generic(Driver):
 class Snmp(Driver):
     key, vendor, label = "snmp", "Generic", "Generic SNMP device"
     notes = "Monitoring via SNMP v1/v2c/v3: status, uptime, interface traffic and errors."
-    capabilities = {"snmp", "interfaces", "vlans", "clients"}
+    capabilities = {"snmp", "interfaces", "vlans", "clients", "neighbors"}
