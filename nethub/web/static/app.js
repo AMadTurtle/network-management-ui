@@ -384,11 +384,11 @@ views.vlans = async el => {
   draw();
 };
 
-views.connections = el => connView(el, { key: "cf", infra: "", title: "Active connections", sub: "Every client NetHub can see across your switches, routers and controllers, merged into one row per device. Collected every 5 minutes.", file: "nethub-connections.csv" });
+views.connections = () => go("clients");
 views.clients = el => connView(el, { key: "cl", infra: "hide", title: "Clients", sub: "Connected end devices: PCs, phones, printers, cameras, IoT. Network equipment (switches, APs, routers NetHub manages, and anything you mark as network gear) is hidden. Collected every 5 minutes.", file: "nethub-clients.csv" });
 async function connView(el, o) {
   const f = S[o.key] || (S[o.key] = { q: "", kind: "", device_id: "", vlan: "", edge_only: "" }), canEdit = S.user.role === "admin";
-  f.infra = o.infra;
+  if (f.infra === undefined) f.infra = o.infra;
   const devs = await api("/devices?limit=2000"), box = h("div", {}), info = h("div", { class: "mute", style: "margin-bottom:6px" });
   let last = null;
   const load = guard(async () => {
@@ -415,6 +415,7 @@ async function connView(el, o) {
     h("div", { class: "bar" }, h("input", { type: "search", placeholder: "Search MAC, IP, hostname, port, SSID…", value: f.q, oninput: e => { f.q = e.target.value; clearTimeout(S.dt); S.dt = setTimeout(load, 250); } }),
       sel("kind", [["", "Any type"], ["wired", "Wired"], ["wireless", "Wireless"], ["arp", "ARP only"]]), sel("device_id", [["", "Any device"], ...devs.items.map(d => [d.id, d.name])]),
       h("input", { type: "number", placeholder: "VLAN", style: "width:90px", value: f.vlan, oninput: e => { f.vlan = e.target.value; clearTimeout(S.dt); S.dt = setTimeout(load, 300); } }),
+      h("label", { class: "mute" }, h("input", { type: "checkbox", checked: f.infra !== "hide", style: "margin-right:5px", onchange: e => { f.infra = e.target.checked ? "" : "hide"; load(); } }), "include network gear"),
       h("label", { class: "mute" }, h("input", { type: "checkbox", checked: !!f.edge_only, style: "margin-right:5px", onchange: e => { f.edge_only = e.target.checked ? "1" : ""; load(); } }), "hide uplink-only"),
       h("span", { class: "sp" }), h("button", { onclick: csv }, "Export CSV"),
       h("button", { onclick: guard(async () => { const x = await api("/collect", "POST", { kinds: ["clients"] }); toast(`Refreshed ${x.devices} device(s)`); load(); }) }, "Refresh from devices")), info, box);
@@ -537,7 +538,7 @@ views.snmp = async el => {
 };
 
 /* ---------- shell / routing ---------- */
-const NAV = [["dashboard", "Overview"], ["devices", "Devices"], ["clients", "Clients"], ["connections", "Connections"], ["interfaces", "Interfaces"], ["vlans", "VLANs"], ["wifi", "WiFi"], ["snmp", "SNMP"], ["events", "Events"], ["config", "Configuration"], ["discovery", "Discovery"], ["settings", "Settings"]];
+const NAV = [["dashboard", "Overview"], ["devices", "Devices"], ["clients", "Clients"], ["interfaces", "Interfaces"], ["vlans", "VLANs"], ["wifi", "WiFi"], ["snmp", "SNMP"], ["events", "Events"], ["config", "Configuration"], ["discovery", "Discovery"], ["settings", "Settings"]];
 function go(p) { location.hash = "#/" + p; }
 let seq = 0;
 async function route() {
@@ -555,7 +556,7 @@ function shell() {
     NAV.map(([r, l]) => h("a", { href: "#/" + r, "data-r": r }, l, r === "events" && h("span", { class: "badge", id: "badge", style: "display:none" }))), h("div", { class: "sp" }),
     h("div", { class: "who" }, S.user.username + " · " + S.user.role), h("a", { href: "#", onclick: async e => { e.preventDefault(); await api("/logout", "POST"); S.user = null; boot(); } }, "Sign out")), h("main", {})));
   clearInterval(S.timer);
-  S.timer = setInterval(() => { if (!document.hidden && !document.querySelector(".modal") && !document.activeElement?.matches("input,textarea") && ["dashboard", "devices", "events", "device", "connections", "interfaces"].includes((location.hash.slice(2) || "dashboard").split(/[/?]/)[0])) route(); refreshBadge(); }, 20000);
+  S.timer = setInterval(() => { if (!document.hidden && !document.querySelector(".modal") && !document.activeElement?.matches("input,textarea") && ["dashboard", "devices", "events", "device", "clients", "interfaces"].includes((location.hash.slice(2) || "dashboard").split(/[/?]/)[0])) route(); refreshBadge(); }, 20000);
   route(); refreshBadge();
 }
 function loginView() {

@@ -12,10 +12,10 @@ Central monitoring and configuration for mixed-vendor networks: Ubiquiti, Delta,
 | **Discover** | Scan a subnet; with SNMP credentials the platform is guessed from sysDescr/sysObjectID. |
 | **Integrate** | REST API with bearer tokens; Prometheus endpoint at `/metrics`. |
 
-## VLANs, active connections, SNMP pages
+## VLANs, clients, SNMP pages
 
 * **VLANs**: VLAN IDs, names and tagged/untagged ports per device, read over SNMP (Q-BRIDGE-MIB; Cisco VTP names as fallback) every 15 min. Flags a VLAN ID that has different names on different switches. Creating or changing VLANs is done with templates (a sample is included).
-* **Connections**: one row per client MAC. Sources: switch MAC tables (BRIDGE/Q-BRIDGE), router/firewall ARP caches (gives the IP), UniFi controller (wireless + wired clients, hostnames), OpenWrt/EdgeOS ARP and DHCP leases. A client is shown on the *edge* port that has learned the fewest MACs, so trunk ports do not hide where a device really is; MACs seen only on a port with 24+ MACs are marked "uplink". Collected every 5 min. CSV export included.
+* **Clients**: one row per client MAC. Sources: switch MAC tables (BRIDGE/Q-BRIDGE), router/firewall ARP caches (gives the IP), UniFi controller (wireless + wired clients, hostnames), OpenWrt/EdgeOS ARP and DHCP leases. A client is shown on the *edge* port that has learned the fewest MACs, so trunk ports do not hide where a device really is; MACs seen only on a port with 24+ MACs are marked "uplink". Collected every 5 min. CSV export included.
 * **SNMP**: which credential each device uses, live test, sysName/location/contact as reported by the device, bulk credential assignment. Secrets are never displayed.
 
 Limits: Cisco IOS keeps per-VLAN MAC tables behind community-string indexing (`community@vlan`), which is not read, so Cisco switches may show few or no wired clients through SNMP alone; the ARP cache of the Cisco router/L3 switch still supplies IP-to-MAC. Switches that do not implement the bridge MIBs return no VLAN/client data and the page says why.
@@ -58,8 +58,8 @@ passphrases are never stored, logged or echoed. Only fields you change are sent.
 
 **Clients** lists connected end devices only (PCs, phones, printers, cameras, IoT). Network gear is hidden: anything seen with the
 IP of a device NetHub manages, UniFi devices read through their controller, and anything you mark with the **Network gear**
-button on a row (a switch or AP NetHub does not manage, say). **Not gear** reverses a wrong guess. The **Connections** page
-still shows everything.
+button on a row (a switch or AP NetHub does not manage, say). **Not gear** reverses a wrong guess. Tick **include network gear** to see
+everything.
 
 ## Interfaces tab
 
