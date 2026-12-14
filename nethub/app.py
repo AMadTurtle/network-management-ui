@@ -1063,8 +1063,8 @@ def create_app():
         r.headers["X-Frame-Options"] = "DENY"
         r.headers["Referrer-Policy"] = "same-origin"
         r.headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
-        if request.path.startswith("/api/"):
-            r.headers["Cache-Control"] = "no-store"
+        if request.path.startswith("/api/") or request.path == "/" or request.path.startswith("/static/"):
+            r.headers["Cache-Control"] = "no-store" if request.path.startswith("/api/") else "no-cache"   # no-cache: revalidate, so an upgrade shows at once
         return r
 
     return app
