@@ -158,7 +158,7 @@ extract_payload() {
   cp -a "$tmp/requirements.txt" "$APP_DIR/requirements.txt"
   cp -a "$tmp/README.md" "$APP_DIR/README.md"
   cp -a "$tmp/release-signers.pem" "$APP_DIR/release-signers.pem" 2>/dev/null || true
-  cp -a "$tmp/deploy" "$APP_DIR/deploy"
+  rm -rf "$APP_DIR/deploy"; cp -a "$tmp/deploy" "$APP_DIR/deploy"
   chown -R root:root "$APP_DIR" 2>/dev/null || true
   chmod -R go-w,a+rX "$APP_DIR"
   rm -rf "$tmp"
