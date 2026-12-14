@@ -1,0 +1,16 @@
+[Unit]
+Description=NetHub updater (verifies signed releases, applies them if allowed)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/nethub-update --auto
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+TimeoutStartSec=45min

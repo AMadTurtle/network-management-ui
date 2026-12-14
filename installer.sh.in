@@ -22,6 +22,7 @@ SVC_USER="nethub"
 
 MODE=install; PURGE=0; TLS=1; NGINX=1; ASSUME_YES=0; ADMIN_USER="admin"
 SERVER_NAME=""; DIRECT_PORT=8000; SHARDS=1
+X_NET=0; X_PORT=0; X_SHARDS=0   # set when the matching option was given explicitly (otherwise an upgrade keeps the first install's choices)
 
 log()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mWARN\033[0m %s\n' "$*" >&2; }
@@ -49,10 +50,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --server-name) SERVER_NAME="${2:?}"; shift 2;;
     --admin-user)  ADMIN_USER="${2:?}"; shift 2;;
-    --no-tls)      TLS=0; shift;;
-    --no-nginx)    NGINX=0; TLS=0; shift;;
-    --port)        DIRECT_PORT="${2:?}"; shift 2;;
-    --shards)      SHARDS="${2:?}"; shift 2;;
+    --no-tls)      TLS=0; X_NET=1; shift;;
+    --no-nginx)    NGINX=0; TLS=0; X_NET=1; shift;;
+    --port)        DIRECT_PORT="${2:?}"; X_PORT=1; shift 2;;
+    --shards)      SHARDS="${2:?}"; X_SHARDS=1; shift 2;;
     --uninstall)   MODE=uninstall; shift;;
     --purge)       PURGE=1; shift;;
     -y|--yes)      ASSUME_YES=1; shift;;
@@ -60,6 +61,22 @@ while [[ $# -gt 0 ]]; do
     *) usage; die "unknown option: $1";;
   esac
 done
+inherit_existing() {   # upgrade: keep what the first install chose (TLS, nginx, port, shards, server name) unless overridden
+  local env="$ETC_DIR/nethub.env" v
+  [[ -f "$env" ]] || return 0
+  getv() { sed -n "s/^$1=//p" "$env" | head -1; }
+  if (( ! X_NET )); then
+    v="$(getv NETHUB_BEHIND_PROXY)"; [[ "$v" == 0 || "$v" == 1 ]] && NGINX="$v"
+    v="$(getv NETHUB_SECURE_COOKIES)"; [[ "$v" == 0 || "$v" == 1 ]] && TLS="$v"
+  fi
+  if (( ! X_PORT )); then v="$(getv NETHUB_BIND | sed -n 's/.*:\([0-9]\+\)$/\1/p')"; [[ -n "$v" && "$NGINX" == 0 ]] && DIRECT_PORT="$v"; fi
+  if (( ! X_SHARDS )); then v="$(getv NETHUB_SHARDS)"; [[ "$v" =~ ^[0-9]+$ ]] && SHARDS="$v"; fi
+  if [[ -z "$SERVER_NAME" && -f "$PREFIX/etc/nginx/sites-available/nethub" ]]; then
+    v="$(sed -n 's/^[[:space:]]*server_name[[:space:]]\+\([^; ]\+\);.*/\1/p' "$PREFIX/etc/nginx/sites-available/nethub" | head -1)"; [[ -n "$v" ]] && SERVER_NAME="$v"
+  fi
+  return 0
+}
+inherit_existing
 [[ "$SHARDS" =~ ^[0-9]+$ && "$SHARDS" -ge 1 && "$SHARDS" -le 64 ]] || die "--shards must be 1-64"
 [[ "$ADMIN_USER" =~ ^[A-Za-z0-9._-]{1,32}$ ]] || die "--admin-user may only contain letters, digits . _ -"
 
@@ -140,6 +157,7 @@ extract_payload() {
   cp -a "$tmp/nethub" "$APP_DIR/app/nethub"
   cp -a "$tmp/requirements.txt" "$APP_DIR/requirements.txt"
   cp -a "$tmp/README.md" "$APP_DIR/README.md"
+  cp -a "$tmp/release-signers.pem" "$APP_DIR/release-signers.pem" 2>/dev/null || true
   cp -a "$tmp/deploy" "$APP_DIR/deploy"
   chown -R root:root "$APP_DIR" 2>/dev/null || true
   chmod -R go-w,a+rX "$APP_DIR"
@@ -219,7 +237,29 @@ install_units() {
   done
   mkdir -p "$PREFIX/usr/local/bin"
   subst "$d/nethubctl" >"$PREFIX/usr/local/bin/nethubctl"; chmod 755 "$PREFIX/usr/local/bin/nethubctl"
+  install_updater
   sysd daemon-reload
+}
+
+install_updater() {   # signed auto-update: root-owned updater, daily timer, and a path unit that serves requests from the web UI
+  local d="$APP_DIR/deploy" tmp
+  mkdir -p "$PREFIX/usr/local/sbin" "$PREFIX/var/lib/nethub-update" "$PREFIX/var/log"
+  chmod 755 "$PREFIX/var/lib/nethub-update"
+  tmp="$(mktemp "$PREFIX/usr/local/sbin/.nethub-update.XXXXXX")"; cp "$d/nethub-update" "$tmp"; chmod 755 "$tmp"; mv -f "$tmp" "$PREFIX/usr/local/sbin/nethub-update"
+  for f in nethub-update.service nethub-update.timer nethub-update-request.service nethub-update-request.path; do
+    subst "$d/$f" >"$UNIT_DIR/$f"
+  done
+  [[ -f "$ETC_DIR/update.conf" ]] || cp "$d/update.conf.default" "$ETC_DIR/update.conf"
+  # the signing key is pinned on first install and never replaced by an update (rotate it by hand)
+  if [[ ! -s "$ETC_DIR/update-signers.pem" && -s "$APP_DIR/release-signers.pem" ]]; then cp "$APP_DIR/release-signers.pem" "$ETC_DIR/update-signers.pem"; fi
+  chmod 644 "$ETC_DIR/update.conf" 2>/dev/null || true
+  [[ -f "$ETC_DIR/update-signers.pem" ]] && chmod 644 "$ETC_DIR/update-signers.pem"
+  if [[ "$SKIP_OS" != 1 ]]; then
+    systemctl enable --now nethub-update.timer nethub-update-request.path >/dev/null 2>&1 || true
+  fi
+  if [[ ! -s "$ETC_DIR/update-signers.pem" ]]; then
+    warn "no release signing key is pinned yet: updates can be checked for but will not be applied (see SECURITY.md)"
+  fi
 }
 
 setup_nginx() {
@@ -291,7 +331,7 @@ EOF
   if (( TLS )); then echo "  TLS        self-signed certificate: your browser will warn once. Replace $ETC_DIR/tls/nethub.{crt,key} to use your own."; fi
   cat <<EOF
 
-  Manage     nethubctl status | logs | restart | backup | passwd USER | adduser USER | shards N
+  Manage     nethubctl status | logs | restart | backup | passwd USER | adduser USER | shards N | update
   Data       /var/lib/nethub   (daily DB snapshots in /var/lib/nethub/backups)
   IMPORTANT  Back up $ETC_DIR/secret.key - without it stored device passwords cannot be decrypted.
   Next       Settings -> Credentials -> add SNMP/SSH logins, then Discovery or Devices -> Add device.

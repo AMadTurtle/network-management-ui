@@ -1,0 +1,269 @@
+#!/usr/bin/python3
+"""NetHub updater - runs as root (systemd timer / request file / nethubctl).
+
+Trust model: a release is only applied when install.sh carries a valid Ed25519 signature (install.sh.sig) made with a key listed in
+/etc/nethub/update-signers.pem, its embedded version equals the release tag, and that version is newer than the installed one.
+Standard library + the openssl CLI only, so it still works when the application's virtualenv is broken.
+
+  nethub-update --check | --apply | --auto | --from-request | --rollback | --status
+"""
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+ROOT = os.environ.get("NETHUB_UPD_ROOT", "")                       # test hook (prefix)
+ETC, DATA, APP = ROOT + "/etc/nethub", ROOT + "/var/lib/nethub", ROOT + "/opt/nethub"
+STATE_DIR = ROOT + "/var/lib/nethub-update"                         # root-owned: the web user can read but not write here
+STATUS, LOCK = STATE_DIR + "/status.json", STATE_DIR + "/lock"
+CONF, SIGNERS = ETC + "/update.conf", ETC + "/update-signers.pem"
+REQUEST = DATA + "/update-request"                                  # written by the web UI (unprivileged); content is only ever "check" or "apply"
+LOG = ROOT + "/var/log/nethub-update.log"
+MAX_BYTES = 64 * 1024 * 1024
+SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
+REPO_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}/[A-Za-z0-9_.-]{1,100}$")
+BASE = os.environ.get("NETHUB_UPD_BASE")                            # test hook: directory with latest.json + assets instead of GitHub
+
+
+class UpdateError(Exception):
+    pass
+
+
+def ver(s):
+    if not SEMVER.match(s or ""):
+        raise UpdateError(f"bad version {s!r}")
+    return tuple(int(x) for x in s.split("."))
+
+
+def read_conf():
+    c = {"MODE": "notify", "REPO": ""}
+    try:
+        for line in open(CONF):
+            m = re.match(r"^\s*([A-Z_]+)\s*=\s*(\S*)\s*$", line)
+            if m:
+                c[m.group(1)] = m.group(2)
+    except OSError:
+        pass
+    if c["MODE"] not in ("off", "notify", "auto"):
+        c["MODE"] = "notify"
+    return c
+
+
+def installed_version():
+    try:
+        m = re.search(r'__version__\s*=\s*"([^"]+)"', open(APP + "/app/nethub/__init__.py").read())
+        return m.group(1) if m else "0.0.0"
+    except OSError:
+        return "0.0.0"
+
+
+def write_status(**kw):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    try:
+        cur = json.load(open(STATUS))
+    except (OSError, ValueError):
+        cur = {}
+    cur.update(kw)
+    cur["current"] = installed_version()
+    fd, tmp = tempfile.mkstemp(dir=STATE_DIR, prefix=".st")
+    with os.fdopen(fd, "w") as f:
+        json.dump(cur, f)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, STATUS)
+    return cur
+
+
+def fetch(url_or_name, limit=MAX_BYTES):
+    if BASE:
+        p = os.path.join(BASE, os.path.basename(url_or_name))
+        with open(p, "rb") as f:
+            return f.read(limit + 1)
+    if not url_or_name.startswith("https://"):
+        raise UpdateError("refusing non-https download")
+    req = urllib.request.Request(url_or_name, headers={"User-Agent": "nethub-updater", "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        data = r.read(limit + 1)
+    if len(data) > limit:
+        raise UpdateError("download too large")
+    return data
+
+
+def latest_release(repo):
+    if BASE:
+        rel = json.loads(fetch("latest.json"))
+        assets = {a["name"]: a["name"] for a in rel.get("assets", [])}
+    else:
+        if not REPO_RE.match(repo or ""):
+            raise UpdateError("update.conf: REPO must look like owner/name")
+        rel = json.loads(fetch(f"https://api.github.com/repos/{repo}/releases/latest", 2_000_000))
+        assets = {a["name"]: a["browser_download_url"] for a in rel.get("assets", []) if isinstance(a.get("name"), str)}
+    m = re.match(r"^v(\d+\.\d+\.\d+)$", str(rel.get("tag_name", "")))
+    if not m:
+        raise UpdateError("latest release has no vX.Y.Z tag")
+    for need in ("install.sh", "install.sh.sig"):
+        if need not in assets:
+            raise UpdateError(f"release {rel['tag_name']} lacks {need} (unsigned releases are never applied)")
+    return m.group(1), assets
+
+
+def verify_signature(script, sig):
+    """True if any key in the signers file validates the Ed25519 signature over the script."""
+    try:
+        pem = open(SIGNERS).read()
+    except OSError:
+        raise UpdateError("no signing key installed (/etc/nethub/update-signers.pem) - updates cannot be verified")
+    keys = re.findall(r"-----BEGIN PUBLIC KEY-----.*?-----END PUBLIC KEY-----", pem, re.S)
+    if not keys:
+        raise UpdateError("update-signers.pem contains no public key")
+    with tempfile.TemporaryDirectory() as t:
+        for n, name, data in ((0, "s", script), (1, "g", sig)):
+            with open(f"{t}/{name}", "wb") as f:
+                f.write(data)
+        for i, k in enumerate(keys):
+            open(f"{t}/k{i}", "w").write(k + "\n")
+            r = subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", f"{t}/k{i}", "-rawin", "-in", f"{t}/s", "-sigfile", f"{t}/g"],
+                               capture_output=True, text=True)
+            if r.returncode == 0:
+                return True
+    return False
+
+
+def embedded_version(script):
+    m = re.search(rb'^VERSION="(\d+\.\d+\.\d+)"$', script[:20000], re.M)
+    return m.group(1).decode() if m else None
+
+
+def check(conf):
+    """-> (state dict, verified script bytes or None). Never installs anything."""
+    cur = installed_version()
+    tag_v, assets = latest_release(conf["REPO"])
+    st = {"checked": int(time.time()), "latest": tag_v, "available": ver(tag_v) > ver(cur), "signature": "not checked", "error": ""}
+    if not st["available"]:
+        return st, None
+    script, sig = fetch(assets["install.sh"]), fetch(assets["install.sh.sig"], 4096)
+    if len(script) > MAX_BYTES:
+        raise UpdateError("installer too large")
+    if not verify_signature(script, sig):
+        st.update(signature="INVALID", available=False)
+        raise UpdateError(f"signature of release v{tag_v} does NOT verify - not applying (release tampered with, or signed with another key)")
+    ev = embedded_version(script)
+    if ev != tag_v:
+        st.update(signature="verified", available=False)
+        raise UpdateError(f"installer says version {ev}, release tag says {tag_v} - refusing")
+    if not script.startswith(b"#!/usr/bin/env bash") or b"\n__NETHUB_PAYLOAD__\n" not in script:
+        raise UpdateError("installer does not look like a NetHub installer")
+    st["signature"] = "verified"
+    return st, script
+
+
+def run(cmd, log, timeout):
+    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout)
+    log.write(p.stdout or "")
+    return p.returncode, p.stdout or ""
+
+
+def restart_services():
+    subprocess.run("systemctl restart nethub-web 'nethub-poller@*'", shell=True, capture_output=True)
+
+
+def apply(script, new_version):
+    os.makedirs(os.path.dirname(LOG), exist_ok=True)
+    prev = APP + "/app.prev"
+    with open(LOG, "a") as log:
+        os.chmod(LOG, 0o600)
+        log.write(f"\n=== {time.ctime()} update {installed_version()} -> {new_version}\n")
+        if os.path.isdir(APP + "/app"):
+            shutil.rmtree(prev, ignore_errors=True)
+            shutil.copytree(APP + "/app", prev, symlinks=True)
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "install.sh")
+            with open(p, "wb") as f:
+                f.write(script)
+            os.chmod(p, 0o700)
+            write_status(state="applying", message=f"installing v{new_version}")
+            try:
+                rc, out = run(["bash", p, "-y"], log, 1800)
+            except subprocess.TimeoutExpired:
+                rc, out = 124, "installer timed out"
+        if rc == 0:
+            write_status(state="ok", available=False, applied=int(time.time()), message=f"updated to v{new_version}")
+            return True
+        shutil.rmtree(APP + "/app", ignore_errors=True)
+        if os.path.isdir(prev):
+            shutil.move(prev, APP + "/app")
+            restart_services()
+        tail = "\n".join(out.strip().splitlines()[-6:])
+        write_status(state="rolled-back", message=f"v{new_version} failed to install, previous version restored: {tail[-400:]}")
+        return False
+
+
+def rollback():
+    prev = APP + "/app.prev"
+    if not os.path.isdir(prev):
+        raise UpdateError("no previous version is stored")
+    shutil.rmtree(APP + "/app", ignore_errors=True)
+    shutil.copytree(prev, APP + "/app", symlinks=True)
+    restart_services()
+    write_status(state="rolled-back", message=f"restored the previous version ({installed_version()}) by request")
+
+
+def read_request():
+    """Content of the web UI's request file. It is untrusted: regular file only, tiny, and only two words are honoured."""
+    try:
+        fd = os.open(REQUEST, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        data = os.read(fd, 16).decode("ascii", "ignore").strip() if os.path.isfile(REQUEST) else ""
+    finally:
+        os.close(fd)
+    try:
+        os.unlink(REQUEST)
+    except OSError:
+        pass
+    return data if data in ("check", "apply") else None
+
+
+def main(argv):
+    action = argv[0] if argv else "--check"
+    if action == "--status":
+        print(json.dumps(write_status(), indent=1)); return 0
+    os.makedirs(STATE_DIR, exist_ok=True)
+    lock = open(LOCK, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("another update is running"); return 0
+    conf = read_conf()
+    if action == "--from-request":
+        action = {"check": "--check", "apply": "--apply"}.get(read_request() or "", None)
+        if not action:
+            return 0
+    try:
+        if action == "--rollback":
+            rollback(); return 0
+        if action == "--auto" and conf["MODE"] == "off":
+            write_status(mode="off"); return 0
+        st, script = check(conf)
+        write_status(mode=conf["MODE"], state="idle", message="", **st)
+        if script is None:
+            print(f"up to date (v{installed_version()})"); return 0
+        print(f"v{st['latest']} is available (signature verified)")
+        if action == "--apply" or (action == "--auto" and conf["MODE"] == "auto"):
+            return 0 if apply(script, st["latest"]) else 1
+        return 0
+    except (UpdateError, OSError, ValueError, subprocess.SubprocessError) as e:
+        msg = str(e)[:300]
+        write_status(mode=conf["MODE"], checked=int(time.time()), state="error", message=msg, error=msg)
+        print("update check failed:", msg, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

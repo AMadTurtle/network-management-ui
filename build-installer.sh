@@ -7,6 +7,7 @@ mkdir -p dist; stage="$(mktemp -d)"; trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/nethub"
 tar --exclude='__pycache__' --exclude='*.pyc' -C nethub -cf - . | tar -C "$stage/nethub" -xf -
 cp -r deploy requirements.txt README.md "$stage/"
+[[ -f release-signers.pem ]] && cp release-signers.pem "$stage/"
 { sed "s/@VERSION@/$VERSION/" installer.sh.in
   tar czf - --owner=0 --group=0 -C "$stage" . | base64 -w 76
 } > dist/install.sh

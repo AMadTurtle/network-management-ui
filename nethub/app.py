@@ -35,11 +35,22 @@ def _session_key():
     return f.read_text().strip()
 
 
+def _fp(pw_hash):
+    return hashlib.sha256(("nethub-session|" + pw_hash).encode()).hexdigest()[:16]
+
+
+_DUMMY = generate_password_hash("nethub-dummy-password")      # checked for unknown users so timing does not reveal valid usernames
+LOGIN_RULES = ((300, 5, "ip+user"), (300, 20, "ip"))          # (window s, max failures, key)
+
+
 def create_app():
     app = Flask(__name__, static_folder=str(WEB / "static"), static_url_path="/static")
     app.config.update(SECRET_KEY=_session_key(), SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict",
                       SESSION_COOKIE_SECURE=config.SECURE_COOKIES, MAX_CONTENT_LENGTH=4 * 1024 * 1024,
                       PERMANENT_SESSION_LIFETIME=12 * 3600)
+    if config.PROXY_HOPS:
+        from werkzeug.middleware.proxy_fix import ProxyFix
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=config.PROXY_HOPS, x_proto=config.PROXY_HOPS, x_host=0)   # real client IP behind nginx
     db.init()
     drivers.load_all()
 
@@ -56,9 +67,14 @@ def create_app():
             return None
         uid = session.get("uid")
         if uid:
-            u = db.one("SELECT id, username, role FROM users WHERE id=?", (uid,))
-            if u:
+            u = db.one("SELECT id, username, role, pw_hash FROM users WHERE id=?", (uid,))
+            now = time.time()
+            # a session dies when the password changes, the account is deleted, or it was idle too long
+            if u and session.get("pwf") == _fp(u["pw_hash"]) and now - session.get("seen", 0) < config.IDLE_TIMEOUT:
+                session["seen"] = now
+                u.pop("pw_hash")
                 return u
+            session.clear()
         return None
 
     def api(role="viewer"):
@@ -94,19 +110,27 @@ def create_app():
 
     @app.post("/api/login")
     def login():
-        ip = request.remote_addr
-        now = time.time()
-        recent = [t for t in _fails.get(ip, []) if now - t < 300]
-        if len(recent) >= 8:
-            return err("too many attempts, try again in a few minutes", 429)
-        d = body()
-        u = db.one("SELECT * FROM users WHERE username=?", (d.get("username", ""),))
-        if not u or not check_password_hash(u["pw_hash"], d.get("password", "")):
-            _fails[ip] = recent + [now]
+        ip, now, d = request.remote_addr or "?", time.time(), body()
+        name = str(d.get("username", ""))[:80]
+        db.ex("DELETE FROM login_attempts WHERE ts<?", (now - 3600,))
+        for window, limit, key in LOGIN_RULES:
+            q = "SELECT COUNT(*) n FROM login_attempts WHERE ts>? AND ip=?" + (" AND username=?" if key == "ip+user" else "")
+            n = db.one(q, (now - window, ip) + ((name,) if key == "ip+user" else ()))["n"]
+            if n >= limit:
+                db.add_event(None, "warning", "auth", f"Login throttled for {name or '(blank)'} from {ip} after repeated failures", dedup=f"auth-throttle:{ip}:{name}", cooldown=900)
+                r = err("too many attempts, try again in a few minutes", 429)
+                r[0].headers["Retry-After"] = str(window)
+                return r
+        u = db.one("SELECT * FROM users WHERE username=?", (name,))
+        ok = check_password_hash(u["pw_hash"] if u else _DUMMY, str(d.get("password", "")))
+        if not u or not ok:
+            db.ex("INSERT INTO login_attempts(ts,ip,username) VALUES(?,?,?)", (now, ip, name))
+            db.add_event(None, "info", "auth", f"Failed login for {name or '(blank)'} from {ip}", dedup=f"auth-fail:{ip}:{name}", cooldown=300)
             return err("invalid username or password", 401)
+        db.ex("DELETE FROM login_attempts WHERE ip=? AND username=?", (ip, name))
         session.clear()
         session.permanent = True
-        session["uid"] = u["id"]
+        session["uid"], session["pwf"], session["seen"] = u["id"], _fp(u["pw_hash"]), now
         return jsonify(username=u["username"], role=u["role"])
 
     @app.post("/api/logout")
@@ -873,6 +897,54 @@ def create_app():
         r["generated"] = generated
         return jsonify(r)
 
+    def update_status():
+        import json as _json
+        st = {}
+        try:
+            st = _json.loads(config.UPDATE_STATUS.read_text())
+        except (OSError, ValueError):
+            pass
+        mode = "notify"
+        try:
+            for line in config.UPDATE_CONF.read_text().splitlines():
+                if line.startswith("MODE=") and line[5:].strip() in ("off", "notify", "auto"):
+                    mode = line[5:].strip()
+        except OSError:
+            mode = "unknown"
+        try:
+            has_key = "BEGIN PUBLIC KEY" in config.UPDATE_SIGNERS.read_text()
+        except OSError:
+            has_key = False
+        st.update(current=__version__, mode=mode, signing_key=has_key, pending=os.path.lexists(config.UPDATE_REQUEST))
+        return st
+
+    @app.get("/api/update")
+    @api("admin")
+    def update_get():
+        st = update_status()
+        if st.get("available") and st.get("latest"):
+            db.add_event(None, "info", "update", f"NetHub {st['latest']} is available (running {__version__})", dedup=f"update-available:{st['latest']}", cooldown=7 * 86400)
+        return jsonify(st)
+
+    @app.post("/api/update/<action>")
+    @api("admin")
+    def update_request(action):
+        """Ask the root updater (via a flag file watched by a systemd path unit) to check or apply. The updater re-verifies everything itself."""
+        if action not in ("check", "apply"):
+            return err("unknown action", 404)
+        if action == "apply" and not update_status()["signing_key"]:
+            return err("no release signing key is pinned on this server, so updates cannot be verified (see SECURITY.md)", 409)
+        try:
+            fd = os.open(config.UPDATE_REQUEST, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        except FileExistsError:
+            return err("a request is already waiting for the updater", 409)
+        except OSError as e:
+            return err(f"cannot queue the request: {e.strerror}", 500)
+        with os.fdopen(fd, "w") as f:
+            f.write(action)
+        db.add_event(None, "info", "update", f"Update {action} requested by {request.user['username']}")
+        return jsonify(ok=True, queued=action), 202
+
     @app.get("/api/analysis")
     @api()
     def analysis():
@@ -1027,6 +1099,7 @@ def create_app():
                       (d["username"], generate_password_hash(d["password"]), "admin" if d.get("role") == "admin" else "viewer", time.time()))
         except Exception:
             return err("username exists")
+        db.add_event(None, "info", "auth", f"User {d['username']} created by {request.user['username']}")
         return jsonify(id=i), 201
 
     @app.delete("/api/users/<int:i>")
@@ -1034,7 +1107,9 @@ def create_app():
     def users_del(i):
         if db.one("SELECT COUNT(*) n FROM users WHERE role='admin'")["n"] <= 1 and db.one("SELECT role FROM users WHERE id=?", (i,)) == {"role": "admin"}:
             return err("cannot delete the last admin")
+        gone = db.one("SELECT username FROM users WHERE id=?", (i,))
         db.ex("DELETE FROM users WHERE id=?", (i,))
+        db.add_event(None, "info", "auth", f"User {(gone or {}).get('username', i)} deleted by {request.user['username']}")
         return jsonify(ok=True)
 
     @app.get("/api/tokens")
@@ -1049,12 +1124,14 @@ def create_app():
         t = "nh_" + secrets.token_urlsafe(32)
         db.ex("INSERT INTO api_tokens(name,token_hash,role,created) VALUES(?,?,?,?)",
               (d.get("name", "token"), hashlib.sha256(t.encode()).hexdigest(), "admin" if d.get("role") == "admin" else "viewer", time.time()))
+        db.add_event(None, "info", "auth", f"API token '{d.get('name', 'token')}' ({'admin' if d.get('role') == 'admin' else 'viewer'}) created by {request.user['username']}")
         return jsonify(token=t), 201
 
     @app.delete("/api/tokens/<int:i>")
     @api("admin")
     def tokens_del(i):
         db.ex("DELETE FROM api_tokens WHERE id=?", (i,))
+        db.add_event(None, "info", "auth", f"API token #{i} revoked by {request.user['username']}")
         return jsonify(ok=True)
 
     @app.get("/metrics")
@@ -1072,12 +1149,29 @@ def create_app():
                 lines.append(f'nethub_device_latency_ms{{{lab}}} {d["latency_ms"]}')
         return Response("\n".join(lines) + "\n", mimetype="text/plain")
 
+    @app.errorhandler(404)
+    def _404(e):
+        return (err("not found", 404)) if request.path.startswith("/api/") else (e.get_response() if hasattr(e, "get_response") else ("not found", 404))
+
+    @app.errorhandler(413)
+    def _413(e):
+        return err("request too large", 413)
+
+    @app.errorhandler(500)
+    def _500(e):
+        app.logger.exception("unhandled error")
+        return err("internal error (details are in the server log)", 500)
+
     @app.after_request
     def headers(r):
         r.headers["X-Content-Type-Options"] = "nosniff"
         r.headers["X-Frame-Options"] = "DENY"
         r.headers["Referrer-Policy"] = "same-origin"
-        r.headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
+        r.headers["Content-Security-Policy"] = ("default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; "
+                                                "base-uri 'none'; form-action 'self'; object-src 'none'")
+        r.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+        r.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+        r.headers["Cross-Origin-Resource-Policy"] = "same-origin"
         if request.path.startswith("/api/") or request.path == "/" or request.path.startswith("/static/"):
             r.headers["Cache-Control"] = "no-store" if request.path.startswith("/api/") else "no-cache"   # no-cache: revalidate, so an upgrade shows at once
         return r

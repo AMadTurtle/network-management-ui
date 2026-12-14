@@ -229,3 +229,6 @@ monitored for reachability and interfaces only (their outlet and phase readings 
 The UI is responsive: on screens under 820 px the sidebar becomes a top bar with a menu button, forms open as bottom sheets, touch targets are
 larger, and on phones (under 640 px) tables turn into one card per row (name first, then label/value pairs). Nothing scrolls sideways.
 Tooltips (e.g. the LLDP neighbor description) need a mouse; everything else works by touch.
+
+## Updates and hardening
+`nethubctl update status|check|apply|rollback|mode off|notify|auto`, or Settings -> Updates in the UI. Updates are signature-verified and roll back on failure; see [SECURITY.md](SECURITY.md) for the trust model and the one-time signing-key setup. Without a pinned signing key, updates are never applied.

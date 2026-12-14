@@ -19,11 +19,23 @@ case "${1:-help}" in
     for u in $(systemctl list-units --all --plain --no-legend 'nethub-poller@*' | awk '{print $1}'); do systemctl disable --now "$u" >/dev/null 2>&1 || true; done
     for ((i = 0; i < n; i++)); do systemctl enable --now "nethub-poller@$i" >/dev/null; done
     echo "running $n poller process(es)";;
+  update)
+    case "${2:-status}" in
+      status)   /usr/local/sbin/nethub-update --status;;
+      check)    /usr/local/sbin/nethub-update --check;;
+      apply)    /usr/local/sbin/nethub-update --apply;;
+      rollback) /usr/local/sbin/nethub-update --rollback;;
+      mode)     m="${3:-}"; [[ "$m" =~ ^(off|notify|auto)$ ]] || { echo "usage: nethubctl update mode off|notify|auto"; exit 1; }
+                if grep -q '^MODE=' "$ETC_DIR/update.conf"; then sed -i "s/^MODE=.*/MODE=$m/" "$ETC_DIR/update.conf"; else echo "MODE=$m" >>"$ETC_DIR/update.conf"; fi
+                echo "update mode: $m";;
+      *) echo "usage: nethubctl update [status|check|apply|rollback|mode off|notify|auto]"; exit 1;;
+    esac;;
   *) cat <<USAGE
 nethubctl status | logs | restart | backup
 nethubctl passwd USER            reset a user's password
 nethubctl adduser USER [role]    role: admin | viewer (default viewer)
 nethubctl shards N               run N poller processes (devices are split between them)
+nethubctl update [status|check|apply|rollback|mode off|notify|auto]   signed self-update (see SECURITY.md)
 USAGE
   ;;
 esac

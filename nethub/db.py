@@ -10,6 +10,8 @@ from . import config
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL,
   pw_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'admin', created REAL);
+CREATE TABLE IF NOT EXISTS login_attempts(ts REAL NOT NULL, ip TEXT, username TEXT);
+CREATE INDEX IF NOT EXISTS idx_login_attempts ON login_attempts(ts);
 CREATE TABLE IF NOT EXISTS api_tokens(id INTEGER PRIMARY KEY, name TEXT, token_hash TEXT UNIQUE,
   role TEXT DEFAULT 'viewer', created REAL, last_used REAL);
 CREATE TABLE IF NOT EXISTS credentials(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, data_enc TEXT NOT NULL);

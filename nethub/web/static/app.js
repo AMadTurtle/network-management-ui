@@ -354,7 +354,7 @@ views.discovery = async el => {
 views.settings = async el => {
   const tab = S.stab || "credentials";
   el.append(h("h1", {}, "Settings"), h("div", { class: "sub" }, "Credentials are encrypted at rest and never shown again after saving."),
-    h("div", { class: "tabs" }, ["credentials", "groups", "polling", "notifications", "users", "tokens", "drivers"].map(t => h("a", { class: tab === t ? "on" : "", onclick: () => { S.stab = t; route(); } }, t[0].toUpperCase() + t.slice(1)))));
+    h("div", { class: "tabs" }, ["credentials", "groups", "polling", "notifications", "users", "tokens", "updates", "drivers"].map(t => h("a", { class: tab === t ? "on" : "", onclick: () => { S.stab = t; route(); } }, t[0].toUpperCase() + t.slice(1)))));
   const body = h("div", {}); el.append(body);
   const del = (path, name) => h("button", { class: "dng", onclick: () => confirmBox(`Delete ${name}?`, guard(async () => { await api(path, "DELETE"); route(); })) }, "Delete");
   if (tab === "credentials") {
@@ -421,6 +421,18 @@ views.settings = async el => {
     const ts = await api("/tokens");
     body.append(h("div", { class: "sub" }, "API tokens let scripts call the REST API (Authorization: Bearer …) and let Prometheus scrape /metrics."), h("div", { class: "bar" }, h("button", { class: "pri", onclick: () => modal("New API token", [{ name: "name", label: "Name" }, { name: "role", label: "Role", type: "select", options: [{ value: "viewer", label: "Viewer (read-only)" }, { value: "admin", label: "Admin" }] }], async v => { const r = await api("/tokens", "POST", v); modal("Copy your token now", [{ name: "t", label: "Shown only once", value: r.token }], async () => { route(); }, "Done"); return true; }) }, "+ New token")),
       table([{ h: "Name", f: t => t.name }, { h: "Role", f: t => t.role }, { h: "Created", f: t => fmt.time(t.created) }, { h: "", f: t => del("/tokens/" + t.id, t.name) }], ts));
+  } else if (tab === "updates") {
+    const u = await api("/update");
+    const when = t => t ? new Date(t * 1000).toLocaleString() : "never";
+    const row = (k, v) => h("tr", {}, h("td", {}, k), h("td", {}, v));
+    const act = a => guard(async () => { await api("/update/" + a, "POST"); toast(a === "apply" ? "Update queued - the service restarts when it is done" : "Check queued"); setTimeout(route, 4000); });
+    body.append(h("div", { class: "card" }, h("table", {}, h("tbody", {},
+      row("Running", u.current), row("Latest release", u.latest || "unknown"), row("Last checked", when(u.checked)),
+      row("Mode", u.mode + " (change with: sudo nethubctl update mode off|notify|auto)"),
+      row("Release signing key", u.signing_key ? "pinned - updates are signature-verified" : "NOT pinned - updates are never applied"),
+      row("Last result", u.message || "-")))),
+      h("div", { class: "bar" }, h("button", { onclick: act("check"), disabled: u.pending }, "Check now"),
+        h("button", { class: "pri", onclick: () => confirmBox(`Install NetHub ${u.latest}? The panel restarts briefly and rolls back automatically if the install fails.`, act("apply")), disabled: u.pending || !u.available || !u.signing_key }, u.available ? "Install " + u.latest : "Up to date")));
   } else {
     const ds = await api("/drivers");
     body.append(h("div", { class: "sub" }, "Add support for another platform by dropping a Python file into the plugin directory (see the README) - no rebuild needed."),

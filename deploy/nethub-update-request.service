@@ -1,0 +1,9 @@
+[Unit]
+Description=NetHub updater (requested from the web UI)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/nethub-update --from-request
+PrivateTmp=yes
+ProtectHome=yes
+TimeoutStartSec=45min

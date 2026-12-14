@@ -13,6 +13,9 @@ KEY_FILE = _p("NETHUB_KEY_FILE", "/etc/nethub/secret.key")
 PLUGIN_DIR = _p("NETHUB_PLUGIN_DIR", str(DATA_DIR / "plugins"))
 KNOWN_HOSTS = _p("NETHUB_KNOWN_HOSTS", str(DATA_DIR / "known_hosts"))
 SECURE_COOKIES = os.environ.get("NETHUB_SECURE_COOKIES", "1") == "1"
+# Number of reverse proxies in front (nginx = 1). Only then is X-Forwarded-For trusted; otherwise it could be spoofed.
+PROXY_HOPS = int(os.environ.get("NETHUB_PROXY_HOPS", "1" if os.environ.get("NETHUB_BEHIND_PROXY", "0") == "1" else "0") or 0)
+IDLE_TIMEOUT = int(os.environ.get("NETHUB_IDLE_TIMEOUT", str(4 * 3600)))
 
 # Runtime-editable (stored in the settings table, these are the defaults).
 DEFAULT_SETTINGS = {
@@ -41,3 +44,9 @@ DEFAULT_SETTINGS = {
     "discord_last": "",
     "ssh_verify_hostkeys": True, # False = also accept changed SSH host keys (e.g. after a reflash)       # seconds before an identical event repeats
 }
+
+# Signed self-update (see deploy/nethub-update): the root updater writes the status, the web UI only reads it and drops request files.
+UPDATE_STATUS = _p("NETHUB_UPDATE_STATUS", "/var/lib/nethub-update/status.json")
+UPDATE_CONF = _p("NETHUB_UPDATE_CONF", "/etc/nethub/update.conf")
+UPDATE_SIGNERS = _p("NETHUB_UPDATE_SIGNERS", "/etc/nethub/update-signers.pem")
+UPDATE_REQUEST = _p("NETHUB_UPDATE_REQUEST", str(DATA_DIR / "update-request"))
