@@ -34,5 +34,10 @@ DEFAULT_SETTINGS = {
     "matrix_verify_tls": True,
     "matrix_token_enc": "",      # access token, Fernet-encrypted; never returned by the API
     "matrix_last": "",           # JSON of the last delivery attempt, shown in Settings
+    "discord_enabled": False,    # relay events to a Discord channel through a webhook
+    "discord_min_severity": "warning",
+    "discord_recoveries": True,
+    "discord_webhook_enc": "",   # the webhook URL contains a secret token: stored Fernet-encrypted, never returned by the API
+    "discord_last": "",
     "ssh_verify_hostkeys": True, # False = also accept changed SSH host keys (e.g. after a reflash)       # seconds before an identical event repeats
 }

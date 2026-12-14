@@ -77,6 +77,13 @@ test message** to check it. The token is stored encrypted and is never shown aga
 so a slow homeserver never delays polling; at most 20 messages per minute are sent (extras are counted and mentioned in the
 next message). The last delivery result, including any error, is shown on the page. End-to-end encrypted rooms are not supported.
 
+## Discord alerts
+
+The **Notifications** tab also has a Discord card. Create a webhook (channel settings -> Integrations -> Webhooks), paste the
+URL, pick the level and use **Save and send test message**. Messages are coloured embeds by severity. `@everyone` / `@here`
+and markdown in device names cannot ping anyone or format the text. The webhook URL contains a secret token, so it is stored
+encrypted, never returned by the API and masked in any error shown. Rate limit: 20 messages a minute per channel.
+
 ## Platform support (read this)
 
 NetHub talks to devices with SNMP (net-snmp tools) and SSH (paramiko). The driver for each platform is a small Python class; these are **best-effort and need a smoke test against your real firmware**:
@@ -88,6 +95,8 @@ NetHub talks to devices with SNMP (net-snmp tools) and SSH (paramiko). The drive
 | `quanta_cli` | SNMP | SSH CLI | QuantaMesh (FASTPATH/ICOS-style) |
 | `netgear_cli` | SNMP | SSH CLI | M-series. Web-only "Smart" switches: SNMP monitoring only (use a credential without username) |
 | `ubiquiti_edgeswitch` | SNMP | SSH CLI | |
+| `aruba_os` | SNMP | SSH CLI | ArubaOS-Switch / HP ProCurve (2530, 2540, 2930, 3810, 5400R). Handles the "Press any key to continue" splash. `snmp-server community "X" operator` |
+| `aruba_cx` | SNMP | SSH CLI | AOS-CX (6000/6100/6200/6300/6400/8xxx). Also enables SNMP on a VRF (`snmp-server vrf default`; set var `snmp_vrf` for another) |
 | `ubiquiti_edgeos` | SNMP or `/proc/net/dev` | SSH (vbash) | EdgeRouter |
 | `ubiquiti_unifi` | controller API | settings backup; import adopted devices | no push, by design. On a UDM / UDM Pro / UCG the controller device also shows the gateway's own ports (LAN, SFP+, **WAN**) and a WAN card (IP, gateway, DNS, ISP, latency, speed test); a WAN link going down raises a warning |
 | `openwrt_ssh` | SSH or SNMP | `uci export` / `uci batch` | |

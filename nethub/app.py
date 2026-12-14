@@ -865,10 +865,12 @@ def create_app():
     def settings_view():
         s = db.get_settings()
         s["matrix_token_set"] = bool(s.pop("matrix_token_enc", ""))        # the token itself is never sent back
-        try:
-            s["matrix_last"] = json.loads(s["matrix_last"]) if s.get("matrix_last") else None
-        except ValueError:
-            s["matrix_last"] = None
+        s["discord_webhook_set"] = bool(s.pop("discord_webhook_enc", ""))  # nor the webhook URL (it contains a token)
+        for k in ("matrix_last", "discord_last"):
+            try:
+                s[k] = json.loads(s[k]) if s.get(k) else None
+            except ValueError:
+                s[k] = None
         return s
 
     @app.get("/api/settings")
@@ -880,9 +882,14 @@ def create_app():
     @api("admin")
     def settings_put():
         d = body()
-        d.pop("matrix_token_enc", None)
-        d.pop("matrix_last", None)
+        for k in ("matrix_token_enc", "matrix_last", "discord_webhook_enc", "discord_last"):
+            d.pop(k, None)
         tok = d.pop("matrix_token", None)
+        hook = d.pop("discord_webhook", None)
+        if hook not in (None, "") and not notify.WEBHOOK_RE.match(str(hook).strip()):
+            return err("that does not look like a Discord webhook URL (https://discord.com/api/webhooks/<id>/<token>)")
+        if d.get("discord_min_severity", "warning") not in notify.RANK:
+            return err("severity must be info, warning or critical")
         if "matrix_homeserver" in d and d["matrix_homeserver"] and not notify.valid_homeserver(str(d["matrix_homeserver"]).strip()):
             return err("Matrix homeserver must be a URL like https://matrix.example.org")
         if "matrix_room" in d and d["matrix_room"] and not notify.ROOM_RE.match(str(d["matrix_room"]).strip()):
@@ -896,11 +903,30 @@ def create_app():
             db.set_settings(d)
         except (TypeError, ValueError):
             return err("invalid value")
+        if hook not in (None, ""):
+            notify.store_webhook(str(hook).strip())
+        elif hook == "" and d.get("clear_discord_webhook"):
+            notify.store_webhook("")
         if tok is not None and tok != "":
             notify.store_token(str(tok).strip())
         elif tok == "" and d.get("clear_matrix_token"):
             notify.store_token("")
         return jsonify(settings_view())
+
+    @app.post("/api/notify/discord/test")
+    @api("admin")
+    def discord_test():
+        st = db.get_settings()
+        try:
+            notify.discord_send(notify.webhook(), "info", "NetHub test message: Discord alerts are working.", 0, title="\u2705 TEST")
+        except notify.MatrixError as e:
+            notify._record_discord(False, str(e))
+            return err(str(e), 502)
+        except Exception as e:
+            notify._record_discord(False, type(e).__name__)
+            return err(f"could not send: {type(e).__name__}", 502)
+        notify._record_discord(True)
+        return jsonify(ok=True)
 
     @app.post("/api/notify/matrix/test")
     @api("admin")

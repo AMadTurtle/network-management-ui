@@ -17,7 +17,11 @@ ICON = {"critical": "\U0001F534", "warning": "\U0001F7E0", "info": "\U0001F7E2"}
 RECOVERY = {"device_up", "link_up"}
 ROOM_RE = re.compile(r"^[!#][^\s:]+:[A-Za-z0-9.\-\[\]:]+$")
 MAX_PER_MIN = 20
-_sent, _lock, _suppressed, _room_cache = deque(), threading.Lock(), [0], {}
+_lock, _room_cache = threading.Lock(), {}
+_sent = {"matrix": deque(), "discord": deque()}
+_suppressed = {"matrix": [0], "discord": [0]}
+WEBHOOK_RE = re.compile(r"^https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\d{5,25}/[A-Za-z0-9_\-]{20,120}$")
+COLOR = {"critical": 0xE74C3C, "warning": 0xF39C12, "info": 0x2ECC71}
 
 
 class MatrixError(Exception):
@@ -98,40 +102,91 @@ def format_event(sev, kind, msg, suppressed=0):
     return text, htm
 
 
-def wanted(st, sev, kind):
-    if not st.get("matrix_enabled"):
+def wanted(st, sev, kind, ch="matrix"):
+    if not st.get(ch + "_enabled"):
         return False
-    if RANK.get(sev, 0) >= RANK.get(st.get("matrix_min_severity", "warning"), 1):
+    if RANK.get(sev, 0) >= RANK.get(st.get(ch + "_min_severity", "warning"), 1):
         return True
-    return bool(st.get("matrix_recoveries")) and kind in RECOVERY
+    return bool(st.get(ch + "_recoveries")) and kind in RECOVERY
 
 
 def event_created(sev, kind, msg):
     """Called by db.add_event for every stored event; returns immediately."""
     try:
         st = db.get_settings()
-        if not wanted(st, sev, kind):
-            return
+        chans = [c for c in ("matrix", "discord") if wanted(st, sev, kind, c)]
     except Exception:
         return
-    threading.Thread(target=_deliver, args=(st, sev, kind, msg), daemon=True).start()
+    for ch in chans:
+        threading.Thread(target=_deliver, args=(ch, st, sev, kind, msg), daemon=True).start()
 
 
-def _deliver(st, sev, kind, msg):
+def _deliver(ch, st, sev, kind, msg):
     now = time.time()
     with _lock:
-        while _sent and now - _sent[0] > 60:
-            _sent.popleft()
-        if len(_sent) >= MAX_PER_MIN:
-            _suppressed[0] += 1
+        q = _sent[ch]
+        while q and now - q[0] > 60:
+            q.popleft()
+        if len(q) >= MAX_PER_MIN:
+            _suppressed[ch][0] += 1
             return
-        _sent.append(now)
-        held, _suppressed[0] = _suppressed[0], 0
+        q.append(now)
+        held, _suppressed[ch][0] = _suppressed[ch][0], 0
     try:
-        tok = token()
-        text, htm = format_event(sev, kind, msg, held)
-        send_text(st, tok, text, htm)
-        _record(True)
+        if ch == "matrix":
+            text, htm = format_event(sev, kind, msg, held)
+            send_text(st, token(), text, htm)
+            _record(True)
+        else:
+            discord_send(webhook(), sev, msg, held)
+            _record_discord(True)
     except Exception as e:
-        log.warning("matrix delivery failed: %s", e)
-        _record(False, str(e))
+        log.warning("%s delivery failed: %s", ch, e)
+        (_record if ch == "matrix" else _record_discord)(False, str(e))
+
+
+# ---- Discord (incoming webhook) -------------------------------------------------------------------
+def webhook():
+    enc = db.get_settings().get("discord_webhook_enc")
+    return crypto.dec(enc).get("u", "") if enc else ""
+
+
+def store_webhook(u):
+    db.set_settings({"discord_webhook_enc": crypto.enc({"u": u}) if u else ""})
+
+
+def _record_discord(ok, err=""):
+    db.set_settings({"discord_last": json.dumps({"ts": time.time(), "ok": ok, "error": re.sub(r"https://\S+", "<webhook>", err)[:300]})})
+
+
+def md_escape(t):
+    return re.sub(r"([\\*_`~|>#\[\]()@])", r"\\\1", t)       # a device name must not turn into bold text or an @mention
+
+
+def discord_send(url, sev, msg, held=0, title=None):
+    import requests
+    if not WEBHOOK_RE.match(url or ""):
+        raise MatrixError("no valid Discord webhook saved (it looks like https://discord.com/api/webhooks/123.../abc...)")
+    desc = md_escape(msg)[:3800] + (f"\n_+{held} more alerts held back_" if held else "")
+    payload = {"username": "NetHub", "allowed_mentions": {"parse": []},
+               "embeds": [{"title": title or f"{ICON.get(sev, '')} {sev.upper()}", "description": desc, "color": COLOR.get(sev, 0x95A5A6),
+                           "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())}]}
+    for attempt in (0, 1):
+        try:
+            r = requests.post(url, json=payload, timeout=10)
+        except requests.RequestException as e:
+            if attempt:
+                raise MatrixError(f"Discord unreachable: {type(e).__name__}")
+            time.sleep(1)
+            continue
+        if r.status_code == 429 and not attempt:
+            try:
+                time.sleep(min(10, float(r.json().get("retry_after", 1))))
+            except (ValueError, TypeError):
+                time.sleep(2)
+            continue
+        if r.status_code in (401, 403, 404):
+            raise MatrixError(f"Discord rejected the webhook ({r.status_code}): it was probably deleted or the URL is wrong")
+        if r.status_code >= 400:
+            raise MatrixError(f"Discord error {r.status_code}")
+        return True

@@ -368,6 +368,22 @@ views.settings = async el => {
       h("div", { class: "bar", style: "margin:0" }, h("button", { class: "pri", onclick: guard(async () => { await api("/settings", "PUT", collect()); toast("Saved"); route(); }) }, "Save"),
         h("button", { onclick: guard(async () => { await api("/settings", "PUT", collect()); try { await api("/notify/matrix/test", "POST"); toast("Test message sent - check the room"); route(); } catch (e) { route(); throw e; } }) }, "Save and send test message"),
         s.matrix_token_set && h("button", { onclick: guard(async () => { await api("/settings", "PUT", { matrix_token: "", clear_matrix_token: true, matrix_enabled: false }); toast("Token removed, alerts off"); route(); }) }, "Remove token"))));
+
+    const dsev = h("select", {}, [["critical", "Critical only (device down)"], ["warning", "Warning and critical (errors, link down, WAN down...)"], ["info", "Everything"]].map(([v, l]) => h("option", { value: v, selected: s.discord_min_severity === v }, l)));
+    const dh = h("input", { type: "password", placeholder: s.discord_webhook_set ? "saved - leave empty to keep it" : "https://discord.com/api/webhooks/…", autocomplete: "off" });
+    const de = h("input", { type: "checkbox", checked: !!s.discord_enabled, style: "width:auto;margin-right:8px" }), dr = h("input", { type: "checkbox", checked: !!s.discord_recoveries, style: "width:auto;margin-right:8px" });
+    const dcollect = () => ({ discord_enabled: de.checked, discord_min_severity: dsev.value, discord_recoveries: dr.checked, discord_webhook: dh.value || undefined });
+    const dlast = s.discord_last;
+    body.append(h("div", { class: "card", style: "max-width:620px;margin-top:16px" }, h("h2", {}, "Discord"),
+      h("div", { class: "sub" }, "Send events to a Discord channel. In Discord: channel settings -> Integrations -> Webhooks -> New Webhook -> Copy Webhook URL."),
+      h("div", { class: "fld" }, h("label", {}, de, "Send events to Discord")),
+      h("div", { class: "fld" }, h("label", {}, "Webhook URL"), dh, h("div", { class: "hint" }, "The URL contains a secret token: it is stored encrypted and never shown again. Anyone with it can post to the channel.")),
+      h("div", { class: "fld" }, h("label", {}, "Send"), dsev),
+      h("div", { class: "fld" }, h("label", {}, dr, "Also send recoveries (device reachable again, link up) when the level above would hide them")),
+      dlast && h("div", { class: dlast.ok ? "mute" : "warnbar", style: "margin-bottom:10px" }, (dlast.ok ? "Last delivery OK, " : "Last delivery FAILED, ") + fmt.ago(dlast.ts) + (dlast.error ? ": " + dlast.error : "")),
+      h("div", { class: "bar", style: "margin:0" }, h("button", { class: "pri", onclick: guard(async () => { await api("/settings", "PUT", dcollect()); toast("Saved"); route(); }) }, "Save"),
+        h("button", { onclick: guard(async () => { await api("/settings", "PUT", dcollect()); try { await api("/notify/discord/test", "POST"); toast("Test message sent - check the channel"); route(); } catch (e) { route(); throw e; } }) }, "Save and send test message"),
+        s.discord_webhook_set && h("button", { onclick: guard(async () => { await api("/settings", "PUT", { discord_webhook: "", clear_discord_webhook: true, discord_enabled: false }); toast("Webhook removed, alerts off"); route(); }) }, "Remove webhook"))));
   } else if (tab === "users") {
     const us = await api("/users");
     body.append(h("div", { class: "bar" }, h("button", { class: "pri", onclick: () => modal("New user", [{ name: "username", label: "Username" }, { name: "password", label: "Password (min 10 chars)", type: "password" }, { name: "role", label: "Role", type: "select", options: [{ value: "viewer", label: "Viewer (read-only)" }, { value: "admin", label: "Admin" }] }], async v => { await api("/users", "POST", v); route(); }) }, "+ New user")),

@@ -206,6 +206,10 @@ class CliSession:
                     buf = MORE.sub("", buf)
                     self.chan.send(" ")
                     continue
+                if login and re.search(r"(?i)press any key to continue\s*$", tail):      # ArubaOS-Switch / ProCurve splash screen
+                    buf = re.sub(r"(?i)press any key to continue", "", buf)
+                    self.chan.send("\n")
+                    continue
                 if login and re.search(r"(?i)(user ?name|login|user)\s*:\s*$", tail) and self.username:
                     self.chan.send(self.username + "\n"); continue
                 if re.search(r"(?i)password\s*:\s*$", tail) and (self.password or self.enable):
@@ -275,6 +279,8 @@ class CliDriver(Driver):
             if not isinstance(custom, list):
                 raise DriverError("cli_vlan_rename_lines must be a list of command strings")
             return [str(c).format(vid=int(vid), name=name) for c in custom]
+        if self.vlan_rename_style == "aruba_os":
+            return [f"vlan {int(vid)} name {name}"]
         if self.vlan_rename_style == "fastpath":
             return ["vlan database", f"vlan name {int(vid)} {name}", "exit"]
         return [f"vlan {int(vid)}", f"name {name}", "exit"]

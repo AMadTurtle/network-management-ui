@@ -1,5 +1,8 @@
-"""Cisco, Delta, Quanta, Netgear and Ubiquiti EdgeSwitch: Cisco-style SSH shells + SNMP."""
+"""Cisco, Delta, Quanta, Netgear, Ubiquiti EdgeSwitch and Aruba: Cisco-style SSH shells + SNMP."""
+import re
+
 from . import register
+from .base import DriverError
 from .cli import CliDriver
 
 
@@ -74,3 +77,55 @@ class UbiquitiEdgeSwitch(CliDriver):
     config_enter, config_exit = ["configure"], ["exit"]
     paging = ["terminal length 0"]
     obj_id_prefix = "1.3.6.1.4.1.41112."
+
+
+@register
+class ArubaOS(CliDriver):
+    """ArubaOS-Switch (formerly HP ProCurve / ProVision: 2530, 2540, 2930F/M, 3810, 5400R...)."""
+    key, vendor, label = "aruba_os", "Aruba", "Aruba / HPE ProCurve switch - ArubaOS-Switch (SSH + SNMP)"
+    notes = ("ArubaOS-Switch / ProCurve CLI ('configure', 'no page', 'write memory'). SNMP v2c is set with "
+             "'snmp-server community \"X\" operator'. Old firmware may need legacy SSH algorithms (automatic). "
+             "For AOS-CX switches (6000/6100/6200/8xxx/10000) use the 'aruba_cx' driver.")
+    hints = ("procurve", "arubaos-switch", "aruba 2530", "aruba 2540", "aruba 2930", "aruba 3810", "aruba 5400", "hp j9", "hpe j9", "hp 2", "hp switch")
+    obj_id_prefix = "1.3.6.1.4.1.11.2.3.7."
+    vlan_rename_style = "aruba_os"
+    paging = ["no page"]
+    config_enter, config_exit = ["configure"], ["exit"]
+    save_cmd = "write memory"
+    volatile = CliDriver.volatile + (r"^; ?Ver ", r"^; ?Created on release", r"^;.*Configuration Editor")
+
+    def snmp_plan(self, spec):
+        if spec["version"] == "3" or self.vars.get("cli_snmp_lines"):
+            return super().snmp_plan(spec)                  # v3 unsupported here; custom lines handled by the base class
+        lines = [f'snmp-server community "{spec["community"]}" operator unrestricted']
+        if spec.get("location"):
+            lines.append(f'snmp-server location "{spec["location"]}"')
+        if spec.get("contact"):
+            lines.append(f'snmp-server contact "{spec["contact"]}"')
+        return lines
+
+
+@register
+class ArubaCX(CliDriver):
+    """AOS-CX (Aruba CX 6000/6100/6200/6300/6400/8xxx/10000)."""
+    key, vendor, label = "aruba_cx", "Aruba", "Aruba CX switch - AOS-CX (SSH + SNMP)"
+    notes = ("AOS-CX CLI ('configure terminal', 'no page', 'write memory'). SNMP must also be enabled on a VRF: the default is "
+             "'snmp-server vrf default'; set device var snmp_vrf (e.g. \"mgmt\") if NetHub reaches the switch through another VRF.")
+    hints = ("arubaos-cx", "aos-cx", "aruba jl", "aruba cx")
+    obj_id_prefix = "1.3.6.1.4.1.47196."
+    paging = ["no page"]
+    save_cmd = "write memory"
+    snmp_quote = True
+
+    def snmp_plan(self, spec):
+        if spec["version"] == "3" or self.vars.get("cli_snmp_lines"):
+            return super().snmp_plan(spec)
+        vrf = str(self.vars.get("snmp_vrf") or "default")
+        if not re.match(r"^[A-Za-z0-9_-]{1,32}$", vrf):
+            raise DriverError("snmp_vrf: letters, digits, _ and - only")
+        lines = [f"snmp-server vrf {vrf}", f"snmp-server community {spec['community']}"]
+        if spec.get("location"):
+            lines.append(f'snmp-server system-location "{spec["location"]}"')
+        if spec.get("contact"):
+            lines.append(f'snmp-server system-contact "{spec["contact"]}"')
+        return lines

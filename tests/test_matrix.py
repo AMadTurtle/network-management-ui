@@ -68,11 +68,11 @@ db.add_event(None, "critical", "device_down", "sw2 down"); time.sleep(0.5)
 last = c.get("/api/settings").json["matrix_last"]
 check("failure recorded", last["ok"] is False and "refused" in last["error"] and TOKEN not in last["error"])
 r = c.post("/api/notify/matrix/test", headers=H); check("test button reports the error", r.status_code == 502 and "refused" in r.json["error"])
-mode["status"] = 200; sent.clear(); notify._sent.clear(); notify._suppressed[0] = 0
+mode["status"] = 200; sent.clear(); notify._sent["matrix"].clear(); notify._suppressed["matrix"][0] = 0
 for i in range(30): db.add_event(None, "critical", "device_down", f"dev{i} down")
 time.sleep(1.5)
 n = len([s for s in sent if s[0] == "PUT"])
-check("rate limited to 20/min", n == notify.MAX_PER_MIN and notify._suppressed[0] == 10, )
+check("rate limited to 20/min", n == notify.MAX_PER_MIN and notify._suppressed["matrix"][0] == 10, )
 # remove token
 c.put("/api/settings", json={"matrix_token": "", "clear_matrix_token": True, "matrix_enabled": False}, headers=H)
 check("token removed", c.get("/api/settings").json["matrix_token_set"] is False)
