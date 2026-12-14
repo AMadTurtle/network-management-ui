@@ -13,6 +13,8 @@ class CiscoIOS(CliDriver):
     hints, obj_id_prefix = ("cisco", "nx-os"), "1.3.6.1.4.1.9."
     snmp_ro, snmp_v3 = "RO", True
     lldp_lines = ("lldp run", "no lldp run")
+    feature_templates = {"hostname": ("hostname {value}", None), "ntp": ("ntp server {value}", "no ntp server {value}"),
+                         "syslog": ("logging host {value}", "no logging host {value}")}
     volatile = CliDriver.volatile + (r"^! ?Time:", r"^\s*!\s*Last", r"^ntp clock")
 
 

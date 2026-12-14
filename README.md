@@ -232,3 +232,6 @@ Tooltips (e.g. the LLDP neighbor description) need a mouse; everything else work
 
 ## Updates and hardening
 `nethubctl update status|check|apply|rollback|mode off|notify|auto`, or Settings -> Updates in the UI. Updates are signature-verified and roll back on failure; see [SECURITY.md](SECURITY.md) for the trust model and the one-time signing-key setup. Without a pinned signing key, updates are never applied.
+
+## Configure tab
+Each device has a **Configure** tab listing what it can be configured for: guided flows (SNMP, LLDP, backup, config templates, VLANs, WiFi, per-driver support shown) and quick settings (hostname, NTP, syslog). Quick settings are dry run first, back up the config, validate the value, and are logged. Built-in commands exist only for Cisco IOS (not yet verified on real hardware); other CLI platforms use the device variable `cli_feature_lines`, e.g. `{"ntp": ["sntp server {value}"], "ntp_remove": ["no sntp server {value}"]}`.

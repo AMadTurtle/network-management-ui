@@ -27,3 +27,6 @@ NetHub is a central network configuration + monitoring panel: Flask + SQLite, a 
 ## Common tasks
 - New device platform: see `.claude/commands/add-driver.md` (`/add-driver` in Claude Code).
 - New collected data / UI page: see `.claude/commands/add-feature.md`.
+
+## Versioning
+Bump the version by 0.1 (minor) for every revision pushed - edit `nethub/__init__.py`, rebuild the installer, and mention it in the commit message. Releases are tagged `vX.Y.Z` to match.

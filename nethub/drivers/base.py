@@ -106,6 +106,14 @@ class Driver:
     def lldp_apply(self, enable=True, save=True):
         return self.push(self.lldp_plan(enable), save=save)
 
+    def feature_support(self, key):
+        """'builtin' (known command), 'override' (device var) or 'none' for the simple Configure-tab features (hostname, ntp, syslog)."""
+        return "none"
+
+    def feature_lines(self, key, value, mode="set"):
+        """Config lines for one simple feature. `value` is already validated by nethub.features. Raise DriverError if unsupported."""
+        raise DriverError(f"{self.label}: no command is known for '{key}'")
+
     def get_config(self):
         raise DriverError(f"{self.label}: config backup not supported")
 

@@ -258,7 +258,7 @@ views.device = async (el, id) => {
       d.caps.includes("inventory") && act("Import adopted devices", async () => { const r = await api(`/devices/${id}/inventory-import`, "POST"); toast(`Imported ${r.imported} new, converted ${r.updated || 0} existing (of ${r.total})`); }),
       act("Edit", async () => deviceForm(d, drv, creds, groups)), act("Delete", async () => confirmBox(`Delete ${d.name} and its history?`, guard(async () => { await api("/devices/" + id, "DELETE"); go("devices"); })), "dng")),
     d.last_error && h("div", { class: "warnbar" }, "Last poll problem: " + d.last_error),
-    h("div", { class: "tabs" }, ["overview", "interfaces", ...(d.caps.includes("guests") ? ["guests"] : []), "config", "history"].map(t => h("a", { class: tab === t ? "on" : "", onclick: () => { S.tab = t; route(); } }, t[0].toUpperCase() + t.slice(1)))));
+    h("div", { class: "tabs" }, ["overview", "interfaces", ...(d.caps.includes("guests") ? ["guests"] : []), "configure", "config", "history"].map(t => h("a", { class: tab === t ? "on" : "", onclick: () => { S.tab = t; route(); } }, t[0].toUpperCase() + t.slice(1)))));
   const body = h("div", {}); el.append(body);
   if (tab === "overview") {
     const m = await api(`/devices/${id}/metrics?hours=${S.hours || 24}`);
@@ -284,6 +284,22 @@ views.device = async (el, id) => {
       { h: "Speed", num: 1, f: r => r.speed_mbps ? r.speed_mbps + " Mb" : "–" }, { h: "In", num: 1, f: r => fmt.bps(r.in_bps) }, { h: "Out", num: 1, f: r => fmt.bps(r.out_bps) },
       { h: "New errors", num: 1, f: r => r.err_delta ? h("span", { class: "err" }, r.err_delta) : 0 }, { h: "Total errors", num: 1, f: r => r.err_total }, { h: "Discards", num: 1, f: r => r.in_discards + r.out_discards }],
       ifs, { empty: d.caps.includes("interfaces") ? "No interface data yet. Check SNMP credentials, then press Poll now." : "This driver has no interface statistics." }));
+  } else if (tab === "configure") {
+    const f = await api(`/devices/${id}/features`);
+    const wiz = { snmp: () => adoptForm({ ids: [id] }), lldp: () => lldpPushForm([id]), push: () => go("config?device=" + id), vlans: () => go("vlans"), wifi: () => go("wifi"),
+      backup: async () => { const r = await api(`/devices/${id}/backup`, "POST"); toast(r.changed ? "New backup stored" : "No change since last backup"); route(); } };
+    const formFeature = x => {
+      const val = h("input", { placeholder: x.params[0].label }), mode = h("select", {}, h("option", { value: "set" }, x.can_remove ? "Add / set" : "Set"), x.can_remove && h("option", { value: "remove" }, "Remove")),
+        dry = h("input", { type: "checkbox", checked: true, style: "width:auto" });
+      return h("div", { class: "card", style: "margin-bottom:10px" }, h("div", { class: "bar", style: "margin:0 0 6px" }, h("b", {}, x.label), pill(x.support === "none" ? "needs syntax" : x.support === "override" ? "override" : "built-in", x.support === "none" ? "warning" : "info")),
+        h("div", { class: "mute" }, x.desc), h("div", { class: "mute", style: "margin:4px 0 8px" }, x.note),
+        x.support !== "none" && h("div", { class: "bar", style: "margin:0" }, val, mode, h("label", { style: "display:flex;gap:6px" }, dry, "Dry run"),
+          h("button", { class: "pri", onclick: guard(async () => { const r = await api(`/devices/${id}/features/${x.key}`, "POST", { value: val.value, mode: mode.value, dry_run: dry.checked }); adoptResults(r); if (!r.dry_run) route(); }) }, "Run")));
+    };
+    body.append(h("div", { class: "mute", style: "margin-bottom:10px" }, `What can be configured on this ${f.driver} device. Changes are dry run first, the config is backed up before a real change, and every run is logged.`),
+      h("h2", {}, "Guided"), h("div", { class: "grid g2" }, f.wizards.map(w => h("div", { class: "card" }, h("b", {}, w.label), h("div", { class: "mute", style: "margin:4px 0 8px" }, w.desc),
+        w.supported ? h("button", { onclick: guard(wiz[w.action]) }, "Open") : h("span", { class: "mute" }, "Not supported by this driver")))),
+      h("h2", { style: "margin-top:16px" }, "Quick settings"), f.forms.map(formFeature));
   } else if (tab === "config") {
     const bk = await api(`/devices/${id}/backups`);
     const view = h("div", {});

@@ -107,6 +107,13 @@ class Demo(Driver):
             return super().lldp_plan(enable)
         return ["lldp run" if enable else "no lldp run"]
 
+    def feature_support(self, key):
+        return "builtin"
+
+    def feature_lines(self, key, value, mode="set"):
+        return {"hostname": [f"hostname {value}"], "ntp": [("no " if mode == "remove" else "") + f"ntp server {value}"],
+                "syslog": [("no " if mode == "remove" else "") + f"logging host {value}"]}[key]
+
     snmp_on = {}                         # device id -> community, for tests and demos
 
     def snmp_plan(self, spec):

@@ -13,7 +13,7 @@ from pathlib import Path
 from flask import Flask, Response, jsonify, request, send_from_directory, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from . import __version__, adopt, analyze, collect, config, core, crypto, db, drivers, export, lldppush, monitor, notify, vlansync, wifi
+from . import __version__, adopt, analyze, collect, config, core, crypto, db, drivers, export, features, lldppush, monitor, notify, vlansync, wifi
 
 WEB = Path(__file__).parent / "web"
 CRED_PUBLIC = ("username", "snmp_version", "snmp_user", "snmp_port", "ssh_port", "snmp_level",
@@ -963,6 +963,21 @@ def create_app():
         if len(ids) > 200:
             return err("max 200 fixes per run")
         return jsonify(analyze.fix(ids, d.get("dry_run", True) is not False, request.user["username"]))
+
+    @app.get("/api/devices/<int:dev_id>/features")
+    @api()
+    def device_features(dev_id):
+        dev = core.load_device(dev_id)
+        return jsonify(features.describe(dev)) if dev else err("not found", 404)
+
+    @app.post("/api/devices/<int:dev_id>/features/<key>")
+    @api()
+    def device_feature_apply(dev_id, key):
+        """{value, mode: set|remove, dry_run (default TRUE)}. Values are validated and commands built server-side."""
+        if key not in features.FORM:
+            return err("unknown feature", 404)
+        d = body()
+        return jsonify(features.run(dev_id, key, d, d.get("dry_run", True) is not False, request.user["username"]))
 
     @app.post("/api/lldp/push")
     @api()

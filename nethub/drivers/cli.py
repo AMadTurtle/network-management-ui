@@ -306,6 +306,32 @@ class CliDriver(Driver):
     def lldp_apply(self, enable=True, save=True):
         return self.push(self.lldp_plan(enable), save=save)
 
+    feature_templates = {}       # key -> (set line, remove line or None); '{value}' is replaced. Only where the syntax is well known.
+
+    def _feature_override(self, key):
+        o = self.vars.get("cli_feature_lines")           # {"ntp": ["ntp server {value}"], "ntp_remove": ["no ntp server {value}"]}
+        v = o.get(key) if isinstance(o, dict) else None
+        if v is None:
+            return None
+        if not isinstance(v, list) or not v or not all(isinstance(x, str) and x.strip() for x in v):
+            raise DriverError("cli_feature_lines entries must be non-empty lists of command strings")
+        return v
+
+    def feature_support(self, key):
+        if self._feature_override(key) or self._feature_override(key + "_remove"):
+            return "override"
+        return "builtin" if key in self.feature_templates else "none"
+
+    def feature_lines(self, key, value, mode="set"):
+        tpl = self._feature_override(key if mode == "set" else key + "_remove")
+        if tpl is None and mode == "set" or (tpl is None and not self._feature_override(key)):
+            built = self.feature_templates.get(key)
+            tpl = [built[0 if mode == "set" else 1]] if built and built[0 if mode == "set" else 1] else None
+        if not tpl:
+            raise DriverError(f"{self.label}: no command known for {key} ({mode}). Set device variable cli_feature_lines, e.g. "
+                              '{"%s": ["<command with {value}>"]}' % (key if mode == "set" else key + "_remove"))
+        return [t.replace("{value}", value) for t in tpl]
+
     def snmp_plan(self, spec):
         custom = self.vars.get("cli_snmp_lines")        # per-device override for unusual firmware
         fields = {"community": spec.get("community", ""), "location": spec.get("location", ""),
