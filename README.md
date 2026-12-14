@@ -200,8 +200,17 @@ is backed up first, the config is saved after, and each run is a job + event. Fi
 link renegotiation) are marked. Automatic fixes exist for Cisco IOS-style syntax only; other platforms get the finding as advice.
 Traffic-based findings (saturation, errors, speed mismatch) are advice only - they need cabling or capacity changes, not a config line.
 
-## Extending with your own Claude
+## Proxmox VE
 
-Fork the repo and use Claude Code locally (`CLAUDE.md` and the `/add-driver` and `/add-feature` commands are included) or put your own
-`ANTHROPIC_API_KEY` in your fork's secrets and comment `@claude ...` on an issue. See [CONTRIBUTING.md](CONTRIBUTING.md).
-Latest installer: `install.sh` in the repo root (rebuilt with `./build-installer.sh` -> `dist/install.sh`).
+Driver `proxmox` (read-only, HTTPS API on port 8006). Create an API token (Datacenter -> Permissions -> API Tokens; a read-only user with the
+`PVEAuditor` role is enough) and save a credential with `user@realm!tokenname` as username and the token secret as password. Add the host
+(any cluster node; device var `node` picks another) with that credential.
+
+- **Interfaces**: bridges, bonds, VLAN and physical interfaces with link state and addresses. The API has no traffic counters: add an SNMP
+  community to the same credential (and install `snmpd` on the host) to get speeds, counters, errors and LLDP neighbors.
+- **VLANs**: VLAN interfaces plus the VLAN tags used by guest NICs (guests show as untagged members, the bridge as tagged).
+- **Clients**: every VM / container NIC with MAC, bridge, VLAN tag, hostname and static IP, so guests show up on the Clients page.
+- **Backups / diff**: the network configuration and all guest NIC settings as text; changes appear as config diffs.
+- **Alerts**: a cluster node going offline or the cluster losing quorum.
+
+Not verified against a real Proxmox host (tested against the documented API shapes with mocked replies). No configuration push.
