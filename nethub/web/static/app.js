@@ -235,9 +235,15 @@ views.device = async (el, id) => {
   const body = h("div", {}); el.append(body);
   if (tab === "overview") {
     const m = await api(`/devices/${id}/metrics?hours=${S.hours || 24}`);
+    const wan = d.caps.includes("wan") ? await api(`/devices/${id}/wan`).catch(e => ({ error: e.message })) : null;
     const tr = [{ name: "Inbound", color: COL.in, data: m.in_bps.map(p => ({ t: p.t, v: p.v })) }, { name: "Outbound", color: COL.out, data: m.out_bps.map(p => ({ t: p.t, v: p.v })) }];
     const lat = [{ name: "Latency", color: COL.lat, data: m.latency_ms.map(p => ({ t: p.t, v: p.v })) }], er = [{ name: "New errors / poll", color: COL.err, data: m.errors.map(p => ({ t: p.t, v: p.v })) }];
     body.append(h("div", { class: "bar" }, h("span", { class: "mute" }, "Range"), h("select", { onchange: e => { S.hours = +e.target.value; route(); } }, [[1, "1 hour"], [6, "6 hours"], [24, "24 hours"], [168, "7 days"], [720, "30 days"]].map(([v, l]) => h("option", { value: v, selected: (S.hours || 24) === v }, l)))),
+      wan && h("div", { class: "card", style: "margin-bottom:14px" }, h("h2", {}, "WAN"), wan.error ? h("div", { class: "mute" }, "Could not read WAN status: " + wan.error)
+        : wan.wans.length ? h("div", { class: "grid g2" }, wan.wans.map(w => h("div", {}, h("div", { class: "bar", style: "margin:0 0 6px" }, h("b", {}, w.name), pill(w.up ? "up" : "down", w.up ? "up" : "down"), h("span", { class: "mute" }, (w.ports || []).join(", "))),
+          h("dl", { class: "kv" }, ...[["IP address", w.ip || "–"], ["Gateway", w.gateway || "–"], ["DNS", (w.dns || []).join(", ") || "–"], ["Link speed", w.speed_mbps ? w.speed_mbps + " Mb" : "–"], ["Uptime", w.uptime_s ? fmt.up(w.uptime_s) : "–"],
+            ["ISP", w.isp || "–"], ["Latency", w.latency_ms != null ? w.latency_ms + " ms" : "–"], ["Last speed test", w.down_mbps != null ? `${w.down_mbps} down / ${w.up_mbps} up Mbps` : "–"]].flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])))))
+          : h("div", { class: "mute" }, "The gateway reports no WAN connections.")),
       h("div", { class: "grid g2" }, h("div", { class: "card" }, h("h2", {}, "Traffic"), chart(tr, { unit: fmt.bps }), legend(tr)),
         h("div", { class: "card" }, h("h2", {}, "Details"), h("dl", { class: "kv" },
           ...[["Vendor", d.vendor], ["Driver", d.driver], ["Model", d.model || "–"], ["Firmware", d.firmware || "–"], ["Description", d.sysdescr || "–"], ["Uptime", fmt.up(d.uptime_s)], ["Latency", fmt.ms(d.latency_ms)],

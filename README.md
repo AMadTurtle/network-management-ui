@@ -80,7 +80,7 @@ NetHub talks to devices with SNMP (net-snmp tools) and SSH (paramiko). The drive
 | `netgear_cli` | SNMP | SSH CLI | M-series. Web-only "Smart" switches: SNMP monitoring only (use a credential without username) |
 | `ubiquiti_edgeswitch` | SNMP | SSH CLI | |
 | `ubiquiti_edgeos` | SNMP or `/proc/net/dev` | SSH (vbash) | EdgeRouter |
-| `ubiquiti_unifi` | controller API | settings backup; import adopted devices | no push, by design |
+| `ubiquiti_unifi` | controller API | settings backup; import adopted devices | no push, by design. On a UDM / UDM Pro / UCG the controller device also shows the gateway's own ports (LAN, SFP+, **WAN**) and a WAN card (IP, gateway, DNS, ISP, latency, speed test); a WAN link going down raises a warning |
 | `openwrt_ssh` | SSH or SNMP | `uci export` / `uci batch` | |
 | `opnsense` | REST API (no SNMP needed) | `config.xml` download; no push, by design | API key as username, secret as password. Interfaces + traffic, VLANs, ARP clients, gateway health. Needs read privileges (Diagnostics, Interfaces, Firmware, Backup). Backups contain secrets: restrict access |
 | `snmp`, `generic` | SNMP / ping | - | anything else |

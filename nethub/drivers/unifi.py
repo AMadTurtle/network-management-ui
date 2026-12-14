@@ -70,6 +70,56 @@ def port_vlans(dev, nets, profiles):
     return sorted(rows.values(), key=lambda r: r["vlan_id"])
 
 
+def port_rows(d, wan_info=None):
+    """Interface rows from a UniFi device's port_table. WAN ports get their address and ISP in the description."""
+    wan_info = wan_info or {}
+    rows = []
+    for p in d.get("port_table") or []:
+        alias = p.get("name") or ""
+        w = wan_info.get(p.get("network_name") or "")
+        if w:
+            alias = " · ".join(x for x in (f"{w['label']}", w.get("ip"), w.get("isp")) if x)
+        rows.append({"ifindex": int(p.get("port_idx") or 0), "name": port_label(p), "alias": alias,
+                     "admin": 1 if p.get("enable", True) else 2, "oper": 1 if p.get("up") else 2, "speed_mbps": int(p.get("speed") or 0),
+                     "in_octets": int(p.get("rx_bytes") or 0), "out_octets": int(p.get("tx_bytes") or 0),
+                     "in_errors": int(p.get("rx_errors") or 0), "out_errors": int(p.get("tx_errors") or 0),
+                     "in_discards": int(p.get("rx_dropped") or 0), "out_discards": int(p.get("tx_dropped") or 0)})
+    return rows
+
+
+def find_gateway(devs, host):
+    """The UniFi gateway (UDM / UDM Pro / UCG / USG / UXG): the device at the controller's own address, else the first gateway."""
+    for d in devs:
+        if d.get("ip") == host and d.get("port_table"):
+            return d
+    return next((d for d in devs if d.get("type") in ("udm", "ugw", "uxg", "ucg") or str(d.get("model", "")).startswith(("UDM", "UDR", "UCG", "UXG", "UGW"))), None)
+
+
+def wan_list(gw, health=None):
+    """[{name, port, up, ip, gateway, netmask, dns, type, speed_mbps, uptime_s, rx_bytes, tx_bytes, isp, latency_ms, down_mbps, up_mbps}]"""
+    if not gw:
+        return []
+    h = next((x for x in health or [] if x.get("subsystem") == "wan"), {})
+    out = []
+    for i, key in enumerate(("wan1", "wan2", "wan3")):
+        w = gw.get(key)
+        if not isinstance(w, dict) or not (w.get("ip") or w.get("up") is not None):
+            continue
+        primary = i == 0
+        ports = [port_label(p) for p in gw.get("port_table") or [] if p.get("network_name") == ("wan" if i == 0 else f"wan{i + 1}")]
+        out.append({"name": f"WAN{'' if primary else i + 1}", "ports": ports, "up": bool(w.get("up")), "ip": w.get("ip") or "", "gateway": w.get("gateway") or "",
+                    "netmask": w.get("netmask") or "", "dns": w.get("dns") or [], "type": w.get("type") or w.get("ifname") or "",
+                    "speed_mbps": int(w.get("speed") or 0), "uptime_s": int(w.get("uptime") or 0), "rx_bytes": int(w.get("rx_bytes") or 0),
+                    "tx_bytes": int(w.get("tx_bytes") or 0), "isp": (h.get("isp_name") or "") if primary else "",
+                    "latency_ms": h.get("latency") if primary else None, "down_mbps": h.get("xput_down") if primary else None,
+                    "up_mbps": h.get("xput_up") if primary else None})
+    return out
+
+
+def wan_labels(gw, health=None):
+    return {("wan" if i == 0 else f"wan{i + 1}"): {"label": w["name"], "ip": w["ip"], "isp": w["isp"]} for i, w in enumerate(wan_list(gw, health))} if gw else {}
+
+
 @register
 class UnifiDevice(Driver):
     """A switch / gateway / AP adopted by a UniFi controller. It has no SNMP of its own to read here: ports,
@@ -104,16 +154,8 @@ class UnifiDevice(Driver):
         return out
 
     def interfaces(self):
-        d, _ = self._me()
-        rows = []
-        for p in d.get("port_table") or []:
-            up = 1 if p.get("up") else 2
-            rows.append({"ifindex": int(p.get("port_idx") or 0), "name": port_label(p), "alias": p.get("name") or "",
-                         "admin": 1 if p.get("enable", True) else 2, "oper": up, "speed_mbps": int(p.get("speed") or 0),
-                         "in_octets": int(p.get("rx_bytes") or 0), "out_octets": int(p.get("tx_bytes") or 0),
-                         "in_errors": int(p.get("rx_errors") or 0), "out_errors": int(p.get("tx_errors") or 0),
-                         "in_discards": int(p.get("rx_dropped") or 0), "out_discards": int(p.get("tx_dropped") or 0)})
-        return rows
+        d, snap = self._me()
+        return port_rows(d, wan_labels(d) if d.get("wan1") else None)
 
     def vlans(self):
         d, snap = self._me()
@@ -215,7 +257,7 @@ class UnifiController(Driver):
     notes = ("Host = controller. Credentials need username/password of a LOCAL admin (no SSO/2FA). UniFi OS vs classic is "
              "auto-detected. Optional device vars: site (default 'default'), unifi_os, port, verify_tls. "
              "Tip: set this device's poll interval to 300 s. Config push is intentionally not supported.")
-    capabilities = {"backup", "inventory", "clients", "vlans", "wifi"}
+    capabilities = {"backup", "inventory", "clients", "vlans", "wifi", "interfaces", "wan"}
 
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
@@ -448,10 +490,38 @@ class UnifiController(Driver):
                         "ssid": c.get("essid", "") if not wired else "", "signal": c.get("signal") or c.get("rssi")})
         return out
 
+    def _health(self):
+        try:
+            return self._get(self._s(), "stat/health")
+        except DriverError:
+            return []
+
+    def _gateway(self):
+        return find_gateway(self._devices(), self.host)         # the per-poll cached device list: no extra API call
+
+    def interfaces(self):
+        """The ports of the gateway this controller runs on (a UDM / UDM Pro): LAN ports, SFP+ and the WAN ports."""
+        gw = self._gateway()
+        if not gw:
+            return []                       # software controller with no UniFi gateway: nothing to list, nothing wrong
+        return port_rows(gw, wan_labels(gw, self._health()))
+
+    def wan(self):
+        gw = self._gateway()
+        if not gw:
+            return {"gateway": None, "model": "", "wans": []}
+        return {"gateway": gw.get("name") or gw.get("mac"), "model": gw.get("model", ""), "wans": wan_list(gw, self._health())}
+
     def extra_checks(self):
-        return [(f"unifi:{d['mac']}", d["state"] == 1,
-                 f"UniFi device {d['name']} ({d['model']}) is {'connected' if d['state'] == 1 else 'NOT connected'}")
-                for d in self.inventory()]
+        out = [(f"unifi:{d['mac']}", d["state"] == 1,
+                f"UniFi device {d['name']} ({d['model']}) is {'connected' if d['state'] == 1 else 'NOT connected'}")
+               for d in self.inventory()]
+        gw = self._gateway()
+        for w in wan_list(gw) if gw else []:
+            cfg = gw.get({"WAN": "wan1", "WAN2": "wan2", "WAN3": "wan3"}.get(w["name"], ""), {})
+            if cfg.get("enable", True):
+                out.append((f"wan:{w['name']}", w["up"], f"UniFi {w['name']} on {gw.get('name') or 'gateway'} is {'up' if w['up'] else 'DOWN'}"))
+        return out
 
     def get_config(self):
         return json.dumps(self._get(self._s(), "rest/setting"), indent=2, sort_keys=True) + "\n"

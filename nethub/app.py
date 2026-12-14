@@ -260,6 +260,20 @@ def create_app():
                             errors=sum(i["err_delta"] or 0 for i in ifs)))
         return jsonify(devices=out)
 
+    @app.get("/api/devices/<int:i>/wan")
+    @api()
+    def device_wan(i):
+        dev = core.load_device(i)
+        if not dev:
+            return err("not found", 404)
+        try:
+            drv = core.make_driver(dev)
+            if "wan" not in drv.caps():
+                return err("this device has no WAN view", 404)
+            return jsonify(drv.wan())
+        except Exception as e:
+            return err(str(e), 502)
+
     @app.get("/api/devices/<int:i>/interfaces")
     @api()
     def device_ifaces(i):

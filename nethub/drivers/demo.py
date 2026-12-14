@@ -11,7 +11,7 @@ from .base import Driver, DriverError
 class Demo(Driver):
     key, vendor, label = "demo", "Demo", "Simulated device"
     notes = "Generates fake counters, errors and a fake config. Safe for trying out the panel."
-    capabilities = {"snmp", "interfaces", "backup", "push", "vlans", "clients", "snmp_setup", "wifi"}
+    capabilities = {"snmp", "interfaces", "backup", "push", "vlans", "clients", "snmp_setup", "wifi", "wan"}
     _cfg = {}
 
     def _rng(self):
@@ -54,6 +54,12 @@ class Demo(Driver):
                          "ip": f"10.10.{i}.{20 + n}", "hostname": f"host-{i}-{n}"})
         rows.append({"mac": "de:ad:be:ef:00:01", "kind": "wired", "port": "Gi1/0/1", "vlan": 10})
         return rows
+
+    def wan(self):
+        return {"gateway": self.dev["name"], "model": "UDMPRO", "wans": [
+            {"name": "WAN", "ports": ["WAN"], "up": True, "ip": "203.0.113.5", "gateway": "203.0.113.1", "netmask": "255.255.255.0", "dns": ["1.1.1.1", "9.9.9.9"], "type": "dhcp", "speed_mbps": 1000,
+             "uptime_s": 864000, "rx_bytes": 1, "tx_bytes": 1, "isp": "ExampleNet", "latency_ms": 11, "down_mbps": 480.5, "up_mbps": 24.1},
+            {"name": "WAN2", "ports": ["WAN 2"], "up": False, "ip": "", "gateway": "", "netmask": "", "dns": [], "type": "", "speed_mbps": 0, "uptime_s": 0, "rx_bytes": 0, "tx_bytes": 0, "isp": "", "latency_ms": None, "down_mbps": None, "up_mbps": None}]}
 
     wifi_state = {}
 

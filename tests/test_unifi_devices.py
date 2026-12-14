@@ -43,3 +43,27 @@ except unifi.DriverError as e:
     assert "controller" in str(e)
 print("PASS unifi device driver")
 print("ALL PASS")
+
+# ---- UDM Pro: gateway ports and WAN ----
+gw = {"mac": "aa:bb:cc:00:00:99", "ip": "192.168.1.1", "name": "UDM-Pro", "model": "UDMPRO", "type": "udm", "wan1": {"up": True, "ip": "203.0.113.5", "gateway": "203.0.113.1", "dns": ["1.1.1.1"], "speed": 1000, "uptime": 3600, "rx_bytes": 5, "tx_bytes": 6, "enable": True},
+      "wan2": {"up": False, "ip": "", "enable": True, "speed": 0},
+      "port_table": [{"port_idx": 1, "name": "Port 1", "up": True, "speed": 1000, "rx_bytes": 1, "tx_bytes": 2},
+                     {"port_idx": 9, "name": "WAN", "network_name": "wan", "up": True, "speed": 1000, "rx_bytes": 100, "tx_bytes": 200, "rx_errors": 2},
+                     {"port_idx": 10, "name": "WAN 2", "network_name": "wan2", "up": False, "speed": 0}]}
+health = [{"subsystem": "wan", "isp_name": "ExampleNet", "latency": 11, "xput_down": 480.5, "xput_up": 24.1}]
+assert unifi.find_gateway([sw, gw], "192.168.1.1") is gw and unifi.find_gateway([sw], "1.2.3.4") is None
+w = unifi.wan_list(gw, health)
+assert [x["name"] for x in w] == ["WAN", "WAN2"] and w[0]["isp"] == "ExampleNet" and w[0]["ports"] == ["WAN"] and w[1]["ports"] == ["WAN 2"] and not w[1]["up"] and w[0]["down_mbps"] == 480.5
+rows = {r["name"]: r for r in unifi.port_rows(gw, unifi.wan_labels(gw, health))}
+assert rows["WAN"]["alias"] == "WAN · 203.0.113.5 · ExampleNet" and rows["WAN"]["in_errors"] == 2 and rows["WAN 2"]["oper"] == 2 and rows["Port 1"]["alias"] == "Port 1"
+unifi.UnifiController.snapshot = lambda self: {"devs": [sw, gw], "nets": nets, "profiles": profiles}
+unifi.UnifiController._health = lambda self: health
+unifi.UnifiController._devices = lambda self: [sw, gw]
+cc = unifi.UnifiController({"host": "192.168.1.1", "vars": {}}, {}, {})
+assert {r["name"] for r in cc.interfaces()} == {"Port 1", "WAN", "WAN 2"} and cc.wan()["wans"][0]["ip"] == "203.0.113.5"
+unifi.UnifiController.inventory = lambda self: []
+chk = {k: ok for k, ok, _ in cc.extra_checks()}
+assert chk == {"wan:WAN": True, "wan:WAN2": False}, chk
+unifi.UnifiController._devices = lambda self: [sw]
+assert cc.interfaces() == [] and cc.wan()["wans"] == []                      # software controller: quietly nothing
+print("PASS udm gateway / wan")
