@@ -120,13 +120,102 @@ class UnifiDevice(Driver):
         return port_vlans(d, snap["nets"], snap["profiles"]) if d.get("port_table") else None
 
 
+# ---- WiFi (UniFi WLANs and AP radios) --------------------------------------------------------------------
+BAND = {"ng": "2g", "na": "5g", "6e": "6g"}
+
+
+def unifi_security(w):
+    if w.get("security") == "open":
+        return "open"
+    if w.get("security") != "wpapsk":
+        return "other"                       # enterprise / WEP: shown, never edited
+    if w.get("wpa3_transition"):
+        return "wpa2/wpa3"
+    return "wpa3" if (w.get("wpa_mode") == "wpa3" or (w.get("wpa3_support") and w.get("pmf_mode") == "required")) else "wpa2"
+
+
+def unifi_wifi(wlans, nets, devs):
+    vids = {}
+    for n in nets or []:
+        vids[n.get("_id")] = int(n["vlan"]) if n.get("vlan_enabled") and str(n.get("vlan", "")).isdigit() else 1
+    ssids = [{"id": w["_id"], "name": w.get("name", ""), "enabled": bool(w.get("enabled", True)), "security": unifi_security(w),
+              "vlan": vids.get(w.get("networkconf_id"), int(w["vlan"]) if w.get("vlan_enabled") and str(w.get("vlan", "")).isdigit() else None),
+              "network": "", "hidden": bool(w.get("hide_ssid")), "bands": list(w.get("wlan_bands") or []) or ["2g", "5g"],
+              "editable": unifi_security(w) != "other"} for w in wlans]
+    radios = []
+    for d in devs:
+        stats = {r.get("radio"): r for r in d.get("radio_table_stats") or []}
+        for r in d.get("radio_table") or []:
+            radios.append({"id": f"{d.get('mac')}|{r.get('radio')}", "label": f"{d.get('name') or d.get('mac')} {BAND.get(r.get('radio'), r.get('radio'))}",
+                           "band": BAND.get(r.get("radio"), r.get("radio")), "channel": str(r.get("channel", "auto")),
+                           "actual_channel": (stats.get(r.get("radio")) or {}).get("channel"), "width": str(r.get("ht", "")),
+                           "txpower": "auto" if r.get("tx_power_mode", "auto") == "auto" else str(r.get("tx_power", "")),
+                           "device_mac": d.get("mac")})
+    return {"ssids": ssids, "radios": radios}
+
+
+def unifi_wlan_payload(existing, spec, nets, usergroup_id=None, ap_group_ids=None):
+    """Full wlanconf object for a PUT (existing given) or POST. Only fields present in spec are changed."""
+    w = dict(existing) if existing else {"enabled": True, "wlan_bands": ["2g", "5g"], "security": "open", "name": spec["name"],
+                                          "usergroup_id": usergroup_id, "ap_group_ids": ap_group_ids or [], "mac_filter_enabled": False,
+                                          "wlan_band": "both", "vlan_enabled": False}
+    if spec.get("name"):
+        w["name"] = spec["name"]
+    sec = spec.get("security")
+    if sec == "open":
+        w.update(security="open", wpa3_support=False, wpa3_transition=False, pmf_mode="disabled")
+        w.pop("x_passphrase", None)
+    elif sec:
+        w.update(security="wpapsk", wpa_mode="wpa2", wpa_enc="ccmp", wpa3_support=sec != "wpa2", wpa3_transition=sec == "wpa2/wpa3",
+                 pmf_mode={"wpa2": "disabled", "wpa3": "required", "wpa2/wpa3": "optional"}[sec])
+    if spec.get("passphrase"):
+        w["x_passphrase"] = spec["passphrase"]
+    if spec.get("hidden") is not None:
+        w["hide_ssid"] = bool(spec["hidden"])
+    if spec.get("enabled") is not None:
+        w["enabled"] = bool(spec["enabled"])
+    if not existing and spec.get("bands") in ("2g", "5g"):
+        w["wlan_bands"] = [spec["bands"]]
+        w["wlan_band"] = spec["bands"]
+    if spec.get("vlan") is not None:
+        by_vid = {}
+        for n in nets or []:
+            if n.get("purpose") in ("wan", "remote-user-vpn", "site-vpn", "vpn-client"):
+                continue
+            v = int(n["vlan"]) if n.get("vlan_enabled") and str(n.get("vlan", "")).isdigit() else 1
+            by_vid.setdefault(v, n["_id"])
+        if spec["vlan"] not in by_vid:
+            raise DriverError(f"the controller has no network for VLAN {spec['vlan']}: create it in UniFi first")
+        w["networkconf_id"] = by_vid[spec["vlan"]]
+        w["vlan_enabled"] = False
+    return w
+
+
+def unifi_radio_table(dev, spec):
+    mac, _, radio = spec["radio_id"].partition("|")
+    table = [dict(r) for r in dev.get("radio_table") or []]
+    r = next((x for x in table if x.get("radio") == radio), None)
+    if r is None:
+        raise DriverError("that radio is not on this access point")
+    if spec.get("channel") is not None:
+        r["channel"] = "auto" if spec["channel"] == "auto" else int(spec["channel"])
+    if spec.get("width"):
+        r["ht"] = str(spec["width"])
+    if spec.get("txpower") is not None:
+        if spec["txpower"] == "auto":
+            r["tx_power_mode"] = "auto"
+        else:
+            r.update(tx_power_mode="custom", tx_power=int(spec["txpower"]))
+    return table
+
+
 @register
 class UnifiController(Driver):
     key, vendor, label = "ubiquiti_unifi", "Ubiquiti", "UniFi Network controller (HTTPS API)"
     notes = ("Host = controller. Credentials need username/password of a LOCAL admin (no SSO/2FA). UniFi OS vs classic is "
              "auto-detected. Optional device vars: site (default 'default'), unifi_os, port, verify_tls. "
              "Tip: set this device's poll interval to 300 s. Config push is intentionally not supported.")
-    capabilities = {"backup", "inventory", "clients", "vlans"}
+    capabilities = {"backup", "inventory", "clients", "vlans", "wifi"}
 
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
@@ -227,6 +316,89 @@ class UnifiController(Driver):
         with _lock:
             _SNAPS[key] = snap
         return snap
+
+
+    # ---- WiFi ----
+    def _wlans(self):
+        return self._get(self._s(), "rest/wlanconf")
+
+    def wifi(self):
+        snap = self.snapshot()
+        return unifi_wifi(self._wlans(), snap["nets"], snap["devs"])
+
+    def _wlan_plan(self, spec):
+        wl = self._wlans()
+        match = spec.get("match") or spec["name"]
+        cur = next((w for w in wl if w.get("name") == match), None)
+        if cur is not None and unifi_security(cur) == "other":
+            raise DriverError("this SSID uses enterprise/WEP security, which NetHub does not edit")
+        nets = self.snapshot()["nets"]
+        extra = {}
+        if cur is None:
+            if not spec.get("security") or (spec["security"] != "open" and not spec.get("passphrase")):
+                raise DriverError("creating an SSID needs a security type and (unless open) a passphrase")
+            try:
+                ug = self._get(self._s(), "rest/usergroup")
+                extra["usergroup_id"] = next((g["_id"] for g in ug if g.get("name") == "Default"), ug[0]["_id"])
+            except (DriverError, IndexError, KeyError):
+                pass
+            try:
+                s = self._s()
+                r = s.get(f"{self.base}{self.prefix}/v2/api/site/{self.vars.get('site', 'default')}/apgroups", timeout=15)
+                extra["ap_group_ids"] = [g["_id"] for g in r.json()] if r.status_code == 200 else []
+            except Exception:
+                extra["ap_group_ids"] = []
+        return cur, unifi_wlan_payload(cur, spec, nets, **extra)
+
+    def wifi_plan_ssid(self, spec):
+        cur, w = self._wlan_plan(spec)
+        shown = {k: ("********" if k == "x_passphrase" else v) for k, v in w.items()
+                 if cur is None or cur.get(k) != v}
+        return [("UPDATE" if cur else "CREATE") + f" WLAN '{w['name']}' on the controller: " + json.dumps(shown, sort_keys=True)]
+
+    def wifi_set_ssid(self, spec):
+        cur, w = self._wlan_plan(spec)
+        s = self._s()
+        url = f"{self.base}{self.prefix}/api/s/{self.vars.get('site', 'default')}/rest/wlanconf" + (f"/{cur['_id']}" if cur else "")
+        r = (s.put if cur else s.post)(url, json=w, timeout=20)
+        if r.status_code in (401, 403):
+            s = self._s(fresh=True)
+            r = (s.put if cur else s.post)(url, json=w, timeout=20)
+        if r.status_code != 200:
+            raise DriverError(f"UniFi refused the WLAN change (HTTP {r.status_code}): {r.text[:200]}")
+        return ("updated" if cur else "created") + f" WLAN {w['name']!r}"
+
+    def _ap_for(self, spec):
+        mac = spec["radio_id"].partition("|")[0]
+        d = next((x for x in self.snapshot()["devs"] if str(x.get("mac", "")).lower() == mac.lower()), None)
+        if not d:
+            raise DriverError("access point not found on the controller")
+        return d
+
+    def wifi_plan_radio(self, spec):
+        d = self._ap_for(spec)
+        new = unifi_radio_table(d, spec)
+        radio = spec["radio_id"].partition("|")[2]
+        old = next(r for r in d["radio_table"] if r.get("radio") == radio)
+        cur = next(r for r in new if r.get("radio") == radio)
+        diff = {k: f"{old.get(k)} -> {v}" for k, v in cur.items() if old.get(k) != v}
+        return [f"AP {d.get('name') or d.get('mac')} radio {BAND.get(radio, radio)}: " + (json.dumps(diff) if diff else "no change"),
+                "the AP re-provisions its radio; clients on it reconnect"]
+
+    def wifi_set_radio(self, spec):
+        d = self._ap_for(spec)
+        table = unifi_radio_table(d, spec)
+        s = self._s()
+        url = f"{self.base}{self.prefix}/api/s/{self.vars.get('site', 'default')}/rest/device/{d['_id']}"
+        r = s.put(url, json={"radio_table": table}, timeout=20)
+        if r.status_code in (401, 403):
+            s = self._s(fresh=True)
+            r = s.put(url, json={"radio_table": table}, timeout=20)
+        if r.status_code != 200:
+            raise DriverError(f"UniFi refused the radio change (HTTP {r.status_code}): {r.text[:200]}")
+        with _lock:
+            _SNAPS.pop((self.host, self.vars.get("site", "default")), None)
+        return "radio updated"
 
     def vlan_rename_lines(self, vid, name):
         n = self._network(vid)

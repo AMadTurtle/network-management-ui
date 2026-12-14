@@ -54,6 +54,130 @@ def parse_leases(text):
     return out
 
 
+# ---- WiFi on OpenWrt (uci "wireless" package) ------------------------------------------------------
+def parse_uci_show(text):
+    """'uci show wireless' -> {section: {"_type": t, option: value}}. List options are joined with spaces."""
+    secs = {}
+    for ln in text.splitlines():
+        m = re.match(r"^wireless\.([^.=]+)(?:\.([^=]+))?=(.*)$", ln.strip())
+        if not m:
+            continue
+        sec, opt, val = m.groups()
+        d = secs.setdefault(sec, {})
+        if opt is None:
+            d["_type"] = val.strip("'")
+        else:
+            parts = re.findall(r"'((?:[^']|'\\'')*)'", val)
+            d[opt] = " ".join(parts) if parts else val.strip("'")
+    return secs
+
+
+def sec_band(radio):
+    b = (radio.get("band") or "").lower()
+    if b in ("2g", "5g", "6g"):
+        return b
+    ch = radio.get("channel", "")
+    if str(ch).isdigit():
+        return "2g" if int(ch) <= 14 else "5g"
+    return "5g" if re.match(r"^(VHT|HE|EHT)", radio.get("htmode", "")) else "2g"
+
+
+ENC_TO_SEC = {"none": "open", "sae": "wpa3", "sae-mixed": "wpa2/wpa3"}
+
+
+def enc_security(enc):
+    if enc in ENC_TO_SEC:
+        return ENC_TO_SEC[enc]
+    return "wpa2" if enc.startswith(("psk2", "psk-mixed", "psk")) else "other"
+
+
+def openwrt_wifi(text):
+    secs = parse_uci_show(text)
+    radios = {k: v for k, v in secs.items() if v.get("_type") == "wifi-device"}
+    ssids, rad = [], []
+    for k, v in radios.items():
+        w = re.sub(r"^[A-Za-z]+", "", v.get("htmode", ""))
+        rad.append({"id": k, "label": k, "band": sec_band(v), "channel": v.get("channel", "auto"),
+                    "width": w or "", "txpower": v.get("txpower", "auto"), "htmode": v.get("htmode", ""),
+                    "disabled": v.get("disabled") == "1"})
+    for k, v in secs.items():
+        if v.get("_type") != "wifi-iface":
+            continue
+        r = radios.get(v.get("device"), {})
+        enc = v.get("encryption", "none")
+        ssids.append({"id": k, "name": v.get("ssid", ""), "enabled": v.get("disabled") != "1", "security": enc_security(enc),
+                      "vlan": None, "network": v.get("network", ""), "hidden": v.get("hidden") == "1",
+                      "bands": [sec_band(r)] if r else [], "device": v.get("device", ""), "editable": v.get("mode", "ap") == "ap"})
+    return {"ssids": ssids, "radios": rad}
+
+
+UCI_ENC = {"open": ("none", None), "wpa2": ("psk2+ccmp", None), "wpa3": ("sae", "2"), "wpa2/wpa3": ("sae-mixed", "1")}
+
+
+def openwrt_ssid_lines(state, spec):
+    """uci lines to create/update an SSID. state = openwrt_wifi() output. Values are pre-validated (no quotes etc).
+    Only 'set' is used (never 'delete'), because 'uci batch' aborts on deleting an option that does not exist."""
+    match = spec.get("match") or spec["name"]
+    mine = [s for s in state["ssids"] if s["name"] == match and s["editable"]]
+    lines = []
+
+    def setopts(sec, existing):
+        if existing and spec["name"] != match:
+            lines.append(f"set wireless.{sec}.ssid='{spec['name']}'")
+        if spec.get("security"):
+            enc, pmf = UCI_ENC[spec["security"]]
+            lines.append(f"set wireless.{sec}.encryption='{enc}'")
+            lines.append(f"set wireless.{sec}.ieee80211w='{pmf or '0'}'")
+        if spec.get("passphrase") and spec.get("security") != "open":
+            lines.append(f"set wireless.{sec}.key='{spec['passphrase']}'")
+        if spec.get("network") and existing:
+            lines.append(f"set wireless.{sec}.network='{spec['network']}'")
+        if spec.get("hidden") is not None:
+            lines.append(f"set wireless.{sec}.hidden='{1 if spec['hidden'] else 0}'")
+        if spec.get("enabled") is not None:
+            lines.append(f"set wireless.{sec}.disabled='{0 if spec['enabled'] else 1}'")
+    if mine:
+        for s in mine:
+            setopts(s["id"], True)
+        return lines
+    if not spec.get("security") or (spec["security"] != "open" and not spec.get("passphrase")):
+        raise DriverError("creating an SSID needs a security type and (unless open) a passphrase")
+    want = {"2g": ("2g",), "5g": ("5g",)}.get(spec.get("bands"), ("2g", "5g"))
+    radios = [r for r in state["radios"] if r["band"] in want and not r["disabled"]]
+    if not radios:
+        raise DriverError("this device has no enabled radio for the requested band")
+    import hashlib
+    tag = hashlib.sha1(spec["name"].encode()).hexdigest()[:6]
+    for r in radios:
+        sec = f"nh_{tag}_{re.sub('[^A-Za-z0-9]', '', r['id'])}"
+        lines += [f"set wireless.{sec}=wifi-iface", f"set wireless.{sec}.device='{r['id']}'", f"set wireless.{sec}.mode='ap'",
+                  f"set wireless.{sec}.ssid='{spec['name']}'", f"set wireless.{sec}.network='{spec.get('network') or 'lan'}'"]
+        setopts(sec, False)
+    return lines
+
+
+def openwrt_radio_lines(state, spec):
+    r = next((x for x in state["radios"] if x["id"] == spec["radio_id"]), None)
+    if not r:
+        raise DriverError(f"no radio {spec['radio_id']!r} on this device")
+    sec, lines = spec["radio_id"], []
+    if spec.get("channel") is not None:
+        lines.append(f"set wireless.{sec}.channel='{spec['channel']}'")
+    if spec.get("width"):
+        pre = re.match(r"^[A-Za-z]*", r["htmode"]).group(0) or ("HT" if r["band"] == "2g" else "VHT")
+        lines.append(f"set wireless.{sec}.htmode='{pre}{spec['width']}'")
+    if spec.get("txpower") is not None:
+        if spec["txpower"] != "auto":
+            lines.append(f"set wireless.{sec}.txpower='{spec['txpower']}'")
+        elif r["txpower"] != "auto":                 # only delete an option that exists, or uci batch aborts
+            lines.append(f"delete wireless.{sec}.txpower")
+    return lines
+
+
+def mask_lines(lines, spec):
+    return [re.sub(r"(\.key=)'[^']*'", r"\1'********'", l) for l in lines]
+
+
 class LinuxDriver(Driver):
     capabilities = {"snmp", "interfaces", "backup", "push", "vlans", "clients", "snmp_setup"}
     leases_file = None
@@ -94,6 +218,33 @@ class OpenWrt(LinuxDriver):
              "'reload_config' (override with var apply_cmd). Test with a dry run first.")
     hints = ("openwrt",)
     leases_file = "/tmp/dhcp.leases"
+    capabilities = LinuxDriver.capabilities | {"wifi"}
+
+    # ---- WiFi ----
+    def _wstate(self):
+        rc, out, err = run(self, "uci show wireless")
+        if rc:
+            raise DriverError(err.strip() or "no wireless configuration on this device (uci show wireless failed)")
+        return openwrt_wifi(out)
+
+    def wifi(self):
+        return self._wstate()
+
+    def wifi_plan_ssid(self, spec):
+        return mask_lines(openwrt_ssid_lines(self._wstate(), spec), spec) + ["uci commit wireless; wifi reload  (clients on the radio reconnect)"]
+
+    def wifi_set_ssid(self, spec):
+        lines = openwrt_ssid_lines(self._wstate(), spec)
+        if not lines:
+            return "nothing to change"
+        return self.push(lines, save=True)
+
+    def wifi_plan_radio(self, spec):
+        return openwrt_radio_lines(self._wstate(), spec) + ["uci commit wireless; wifi reload  (clients on the radio reconnect)"]
+
+    def wifi_set_radio(self, spec):
+        lines = openwrt_radio_lines(self._wstate(), spec)
+        return self.push(lines, save=True) if lines else "nothing to change"
 
     def identify(self):
         info = super().identify() if self.has_snmp() else {}

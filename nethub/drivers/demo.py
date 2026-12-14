@@ -11,7 +11,7 @@ from .base import Driver, DriverError
 class Demo(Driver):
     key, vendor, label = "demo", "Demo", "Simulated device"
     notes = "Generates fake counters, errors and a fake config. Safe for trying out the panel."
-    capabilities = {"snmp", "interfaces", "backup", "push", "vlans", "clients", "snmp_setup"}
+    capabilities = {"snmp", "interfaces", "backup", "push", "vlans", "clients", "snmp_setup", "wifi"}
     _cfg = {}
 
     def _rng(self):
@@ -54,6 +54,39 @@ class Demo(Driver):
                          "ip": f"10.10.{i}.{20 + n}", "hostname": f"host-{i}-{n}"})
         rows.append({"mac": "de:ad:be:ef:00:01", "kind": "wired", "port": "Gi1/0/1", "vlan": 10})
         return rows
+
+    wifi_state = {}
+
+    def _w(self):
+        return Demo.wifi_state.setdefault(self.dev["id"], {"ssids": [
+            {"id": "s1", "name": "Corp", "enabled": True, "security": "wpa2", "vlan": 10, "network": "", "hidden": False, "bands": ["2g", "5g"], "editable": True},
+            {"id": "s2", "name": "Guest", "enabled": True, "security": "open", "vlan": 20, "network": "", "hidden": False, "bands": ["2g"], "editable": True}],
+            "radios": [{"id": "r0", "label": "radio0 2g", "band": "2g", "channel": "6", "width": "20", "txpower": "auto"},
+                       {"id": "r1", "label": "radio1 5g", "band": "5g", "channel": "36", "width": "80", "txpower": "17"}]})
+
+    def wifi(self):
+        if "down" in self.dev["name"]:
+            raise DriverError("simulated timeout")
+        return self._w()
+
+    def wifi_plan_ssid(self, spec):
+        return [f"demo: set SSID {spec['name']} " + ", ".join(f"{k}={v}" for k, v in spec.items() if k != "name")]
+
+    def wifi_set_ssid(self, spec):
+        w = self._w(); cur = next((x for x in w["ssids"] if x["name"] == (spec.get("match") or spec["name"])), None)
+        if cur is None:
+            cur = {"id": "n%d" % len(w["ssids"]), "name": spec["name"], "enabled": True, "security": "open", "vlan": None, "network": "", "hidden": False, "bands": ["2g", "5g"], "editable": True}
+            w["ssids"].append(cur)
+        cur.update({k: v for k, v in spec.items() if k in ("name", "security", "vlan", "hidden", "enabled", "network")})
+        return "ok"
+
+    def wifi_plan_radio(self, spec):
+        return [f"demo: radio {spec['radio_id']} " + ", ".join(f"{k}={v}" for k, v in spec.items() if k != "radio_id")]
+
+    def wifi_set_radio(self, spec):
+        r = next(x for x in self._w()["radios"] if x["id"] == spec["radio_id"])
+        r.update({k: v for k, v in spec.items() if k in ("channel", "width", "txpower")})
+        return "ok"
 
     def vlan_rename_lines(self, vid, name):
         return [f"vlan {vid}", f"name {name}"]

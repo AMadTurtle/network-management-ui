@@ -417,6 +417,61 @@ views.connections = async el => {
   await load();
 };
 
+/* ---------- WiFi ---------- */
+function ssidForm(devices, cur) {
+  const checks = devices.map(d => h("input", { type: "checkbox", value: d.id, checked: cur ? cur.device_id === d.id : false, style: "width:auto;margin-right:6px" }));
+  const list = h("div", { class: "fld" }, h("label", {}, "Apply to (UniFi controllers and OpenWrt access points)"),
+    h("div", { style: "max-height:150px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:8px" }, devices.map((d, i) => h("label", { style: "display:block;font-weight:400" }, checks[i], d.name, h("span", { class: "mute" }, " · " + d.driver)))),
+    h("div", { class: "hint" }, "Pick several to put the same SSID and passphrase on all of them. An SSID that already exists there is updated, otherwise it is created."));
+  const tri = [["", "(keep as is)"], ["1", "yes"], ["0", "no"]], keep = cur ? "(keep current)" : "";
+  modal(cur ? `Edit SSID ${cur.name}` : "New SSID", [
+    { name: "name", label: "SSID (network name)", value: cur ? cur.name : "", hint: "1-32 characters. Quotes, backslash, $ and backticks are not allowed." },
+    { name: "passphrase", label: "Passphrase (8-63 characters)", type: "password", hint: cur ? "Leave empty to keep the current passphrase." : "Not needed for an open network." },
+    { name: "security", label: "Security", type: "select", value: "", options: [{ value: "", label: cur ? "(keep current: " + cur.security + ")" : "(choose)" }, { value: "wpa2", label: "WPA2-PSK" }, { value: "wpa3", label: "WPA3-SAE" }, { value: "wpa2/wpa3", label: "WPA2/WPA3 mixed" }, { value: "open", label: "Open (no password)" }] },
+    { name: "vlan", label: "VLAN id (UniFi)", value: cur && cur.vlan ? cur.vlan : "", placeholder: "leave empty for the default network", hint: "Must already exist as a network on the controller." },
+    { name: "network", label: "Network / interface (OpenWrt)", value: cur && cur.network ? cur.network : "", placeholder: "lan" },
+    { name: "hidden", label: "Hidden SSID", type: "select", value: "", options: tri.map(([value, label]) => ({ value, label })) },
+    { name: "enabled", label: "Enabled", type: "select", value: "", options: [["", "(keep as is)"], ["1", "enabled"], ["0", "disabled"]].map(([value, label]) => ({ value, label })) },
+    { name: "bands", label: "Bands (new SSIDs only)", type: "select", value: "both", options: [{ value: "both", label: "2.4 and 5 GHz" }, { value: "2g", label: "2.4 GHz only" }, { value: "5g", label: "5 GHz only" }] },
+    { name: "dry_run", label: "Dry run first - show what would change and change nothing", type: "checkbox", value: true },
+  ], async v => {
+    const ids = checks.filter(c => c.checked).map(c => +c.value);
+    if (!ids.length) throw new Error("pick at least one device");
+    const body = { device_ids: ids, name: v.name, match: cur ? cur.name : undefined, passphrase: v.passphrase || undefined, security: v.security || undefined, vlan: v.vlan || undefined,
+      network: v.network || undefined, hidden: v.hidden === "" ? undefined : v.hidden === "1", enabled: v.enabled === "" ? undefined : v.enabled === "1", bands: v.bands, dry_run: v.dry_run };
+    const r = await api("/wifi/ssid", "POST", body);
+    adoptResults(r); if (!r.dry_run) route();
+  }, "Run", list);
+}
+function radioForm(rd) {
+  modal(`Radio ${rd.label} on ${rd.device}`, [
+    { name: "channel", label: "Channel (number or auto)", value: rd.channel, hint: rd.actual_channel ? "Currently on channel " + rd.actual_channel : "" },
+    { name: "width", label: "Channel width (MHz)", type: "select", value: rd.width, options: ["", "20", "40", "80", "160"].map(x => ({ value: x, label: x || "(keep)" })) },
+    { name: "txpower", label: "Transmit power (dBm, or auto)", value: rd.txpower },
+    { name: "dry_run", label: "Dry run first - show what would change and change nothing", type: "checkbox", value: true },
+  ], async v => {
+    const r = await api("/wifi/radio", "POST", { device_id: rd.device_id, radio_id: rd.id, channel: v.channel !== rd.channel ? v.channel : undefined, width: v.width && v.width !== rd.width ? v.width : undefined,
+      txpower: v.txpower !== rd.txpower ? v.txpower : undefined, dry_run: v.dry_run });
+    adoptResults(r); if (!r.dry_run) route();
+  }, "Run", h("div", { class: "mute", style: "font-size:12.5px" }, "Only fields you change are sent. Clients on this radio reconnect briefly."));
+}
+views.wifi = async el => {
+  const r = await api("/wifi"), canEdit = S.user.role === "admin";
+  const sec = x => pill(x === "open" ? "open" : x, x === "open" ? "warning" : x === "other" ? "" : "info");
+  el.append(h("h1", {}, "WiFi"), h("div", { class: "sub" }, `${r.ssids.length} SSID${r.ssids.length == 1 ? "" : "s"} and ${r.radios.length} radio${r.radios.length == 1 ? "" : "s"} across ${r.devices.length} device${r.devices.length == 1 ? "" : "s"} (UniFi controllers and OpenWrt access points). Read live from the devices.`),
+    r.errors.length > 0 && h("div", { class: "warnbar" }, "Could not read: " + r.errors.map(x => `${x.device} (${x.error})`).join("; ")),
+    h("div", { class: "bar" }, h("span", { class: "sp" }), h("button", { onclick: () => route() }, "Refresh"), canEdit && h("button", { class: "pri", onclick: () => ssidForm(r.devices) }, "New / sync SSID…")),
+    h("h2", {}, "SSIDs"), table([
+      { h: "SSID", f: x => h("b", {}, x.name || "–") }, { h: "Where", f: x => x.device }, { h: "Security", f: x => sec(x.security) },
+      { h: "VLAN / network", f: x => x.vlan ? "VLAN " + x.vlan : x.network || "–" }, { h: "Bands", f: x => (x.bands || []).join(", ") || "–" },
+      { h: "Status", f: x => h("span", {}, pill(x.enabled ? "enabled" : "disabled", x.enabled ? "up" : "down"), x.hidden ? pill("hidden", "") : "") },
+      { h: "", f: x => canEdit && x.editable ? h("button", { onclick: () => ssidForm(r.devices, x) }, "Edit…") : "" }], r.ssids, { empty: "No SSIDs found. Add a UniFi controller (with a local admin) or an OpenWrt device with an SSH login." }),
+    h("h2", { style: "margin-top:22px" }, "Radios"), table([
+      { h: "Radio", f: x => x.label }, { h: "Device", f: x => x.device }, { h: "Band", f: x => x.band }, { h: "Channel", f: x => x.channel + (x.actual_channel && String(x.actual_channel) !== x.channel ? ` (on ${x.actual_channel})` : "") },
+      { h: "Width", f: x => x.width ? x.width + " MHz" : "–" }, { h: "Tx power", f: x => x.txpower === "auto" ? "auto" : x.txpower + " dBm" },
+      { h: "", f: x => canEdit && h("button", { onclick: () => radioForm(x) }, "Edit…") }], r.radios, { empty: "No radios found." }));
+};
+
 views.snmp = async el => {
   const r = await api("/snmp");
   const ids = () => [...el.querySelectorAll("input[data-id]:checked")].map(i => +i.dataset.id);
@@ -442,7 +497,7 @@ views.snmp = async el => {
 };
 
 /* ---------- shell / routing ---------- */
-const NAV = [["dashboard", "Overview"], ["devices", "Devices"], ["connections", "Connections"], ["vlans", "VLANs"], ["snmp", "SNMP"], ["events", "Events"], ["config", "Configuration"], ["discovery", "Discovery"], ["settings", "Settings"]];
+const NAV = [["dashboard", "Overview"], ["devices", "Devices"], ["connections", "Connections"], ["vlans", "VLANs"], ["wifi", "WiFi"], ["snmp", "SNMP"], ["events", "Events"], ["config", "Configuration"], ["discovery", "Discovery"], ["settings", "Settings"]];
 function go(p) { location.hash = "#/" + p; }
 let seq = 0;
 async function route() {

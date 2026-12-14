@@ -39,6 +39,21 @@ VLAN 1 and 1002-1005 are never touched. CLI switches accept letters, digits, `_ 
 on the controller. Cisco uses `vlan N` / `name X`; Quanta, Delta, Netgear and EdgeSwitch use `vlan database` / `vlan name N X`
 (check the dry run first; override per device with the `cli_vlan_rename_lines` variable, using `{vid}` and `{name}`).
 
+## WiFi
+
+The **WiFi** page lists every SSID and radio on your UniFi controllers and OpenWrt access points (read live), and lets you
+create or edit SSIDs (name, passphrase, WPA2/WPA3/open, VLAN or network, hidden, enabled, band) and change radio channel,
+width and transmit power. Pick several devices in the SSID dialog to put the same SSID and passphrase on all of them; an SSID
+that already exists is updated, otherwise it is created. Dry run is the default, real runs take a config backup first, and
+passphrases are never stored, logged or echoed. Only fields you change are sent.
+
+- UniFi: WLANs and AP radios are changed through the controller API; the VLAN must already exist as a network there. Enterprise
+  (802.1X) and WEP SSIDs are shown but not edited. Not tested against every controller version: check the dry run.
+- OpenWrt: changes the `wireless` UCI config, then `wifi reload` (clients reconnect). Use the OpenWrt network/interface name
+  (for example `lan`, `guest`) instead of a VLAN id.
+- SSIDs allow letters, digits, spaces and common punctuation; no quotes, backslash, `$` or backtick (they end up in shell/JSON).
+- Existing OpenWrt config backups (`uci export`) contain WiFi keys, as before: restrict who can read backups.
+
 ## Platform support (read this)
 
 NetHub talks to devices with SNMP (net-snmp tools) and SSH (paramiko). The driver for each platform is a small Python class; these are **best-effort and need a smoke test against your real firmware**:

@@ -13,7 +13,7 @@ from pathlib import Path
 from flask import Flask, Response, jsonify, request, send_from_directory, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from . import __version__, adopt, collect, config, core, crypto, db, drivers, monitor, vlansync
+from . import __version__, adopt, collect, config, core, crypto, db, drivers, monitor, vlansync, wifi
 
 WEB = Path(__file__).parent / "web"
 CRED_PUBLIC = ("username", "snmp_version", "snmp_user", "snmp_port", "ssh_port", "snmp_level",
@@ -706,6 +706,45 @@ def create_app():
         with ThreadPoolExecutor(max_workers=16) as ex:
             res = list(ex.map(snmp_test_one, ids))
         return jsonify(tested=len(res), ok=sum(1 for r in res if r["ok"]), failed=sum(1 for r in res if not r["ok"]))
+
+    # ---------------- WiFi ----------------
+    @app.get("/api/wifi")
+    @api()
+    def wifi_overview():
+        return jsonify(wifi.overview())
+
+    def _wifi_targets(d):
+        ids = [int(i) for i in d.get("device_ids", []) if str(i).isdigit()]
+        if not ids:
+            raise wifi.SpecError("pick at least one device")
+        if len(ids) > 100:
+            raise wifi.SpecError("max 100 devices per run")
+        return ids
+
+    @app.post("/api/wifi/ssid")
+    @api()
+    def wifi_ssid():
+        """Create or update one SSID on the chosen devices (UniFi controllers, OpenWrt APs):
+        {device_ids, name, match?, passphrase?, security?, vlan?, network?, hidden?, enabled?, bands?, dry_run (default TRUE)}"""
+        d = body()
+        try:
+            spec, ids = wifi.build_ssid_spec(d), _wifi_targets(d)
+        except wifi.SpecError as e:
+            return err(str(e))
+        return jsonify(wifi.apply_ssid(ids, spec, d.get("dry_run", True) is not False, request.user["username"]))
+
+    @app.post("/api/wifi/radio")
+    @api()
+    def wifi_radio():
+        """{device_id, radio_id, channel?, width?, txpower?, dry_run (default TRUE)}"""
+        d = body()
+        try:
+            spec = wifi.build_radio_spec(d)
+        except wifi.SpecError as e:
+            return err(str(e))
+        if not str(d.get("device_id", "")).isdigit() or not core.load_device(int(d["device_id"])):
+            return err("device not found")
+        return jsonify(wifi.apply_radio(int(d["device_id"]), spec, d.get("dry_run", True) is not False, request.user["username"]))
 
     @app.get("/api/vlans/sync-plan")
     @api()

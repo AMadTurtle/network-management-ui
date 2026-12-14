@@ -106,6 +106,24 @@ class Driver:
         """Optional custom reachability test. Return (up, latency_ms) or None to use ICMP/SNMP/TCP."""
         return None
 
+    # --- WiFi (capability "wifi"). Normalised shapes:
+    #   ssid  {id, name, enabled, security: open|wpa2|wpa3|wpa2/wpa3|other, vlan, network, hidden, bands:[...], editable}
+    #   radio {id, label, band, channel, width, txpower}
+    def wifi(self):
+        raise DriverError(f"{self.label}: WiFi management is not supported")
+
+    def wifi_plan_ssid(self, spec):
+        raise DriverError(f"{self.label}: WiFi management is not supported")
+
+    def wifi_set_ssid(self, spec):
+        raise DriverError(f"{self.label}: WiFi management is not supported")
+
+    def wifi_plan_radio(self, spec):
+        raise DriverError(f"{self.label}: WiFi management is not supported")
+
+    def wifi_set_radio(self, spec):
+        raise DriverError(f"{self.label}: WiFi management is not supported")
+
     def vlan_rename_lines(self, vid, name):
         """Config lines that rename one VLAN, for the dry-run preview. Raise DriverError if unsupported."""
         raise DriverError(f"{self.label}: renaming VLANs is not supported")
