@@ -670,7 +670,7 @@ async function refreshBadge() { try { const s = await api("/events?acked=0&sever
 function shell() {
   $("#app").replaceChildren(h("div", { class: "shell" }, h("nav", {}, h("div", { class: "brand" }, h("i"), "NetHub"),
     NAV.map(([r, l]) => h("a", { href: "#/" + r, "data-r": r }, l, r === "events" && h("span", { class: "badge", id: "badge", style: "display:none" }))), h("div", { class: "sp" }),
-    h("div", { class: "who" }, S.user.username + " · " + S.user.role), h("a", { href: "#", onclick: async e => { e.preventDefault(); await api("/logout", "POST"); S.user = null; boot(); } }, "Sign out")), h("main", {})));
+    h("div", { class: "who" }, S.user.username + " · " + S.user.role), h("div", { class: "mute", style: "font-size:11px;margin-bottom:6px" }, "NetHub v" + (S.user.version || "?")), h("a", { href: "#", onclick: async e => { e.preventDefault(); await api("/logout", "POST"); S.user = null; boot(); } }, "Sign out")), h("main", {})));
   clearInterval(S.timer);
   S.timer = setInterval(() => { if (!document.hidden && !document.querySelector(".modal") && !document.activeElement?.matches("input,textarea") && ["dashboard", "devices", "events", "device", "clients", "interfaces"].includes((location.hash.slice(2) || "dashboard").split(/[/?]/)[0])) route(); refreshBadge(); }, 20000);
   route(); refreshBadge();
