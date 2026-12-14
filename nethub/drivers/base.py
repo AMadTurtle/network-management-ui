@@ -106,6 +106,13 @@ class Driver:
         """Optional custom reachability test. Return (up, latency_ms) or None to use ICMP/SNMP/TCP."""
         return None
 
+    def vlan_rename_lines(self, vid, name):
+        """Config lines that rename one VLAN, for the dry-run preview. Raise DriverError if unsupported."""
+        raise DriverError(f"{self.label}: renaming VLANs is not supported")
+
+    def vlan_rename(self, vid, name):
+        raise DriverError(f"{self.label}: renaming VLANs is not supported")
+
     def extra_checks(self):
         """Optional list of (key, ok, message) for vendor-specific health, evaluated each poll."""
         return []

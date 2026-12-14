@@ -228,6 +228,34 @@ class UnifiController(Driver):
             _SNAPS[key] = snap
         return snap
 
+    def vlan_rename_lines(self, vid, name):
+        n = self._network(vid)
+        return [f"rename UniFi network '{n.get('name')}' (VLAN {int(vid)}) -> '{name}'"]
+
+    def _network(self, vid):
+        for n in self.snapshot()["nets"]:
+            if n.get("purpose") in ("wan", "remote-user-vpn", "site-vpn", "vpn-client"):
+                continue
+            v = int(n["vlan"]) if n.get("vlan_enabled") and str(n.get("vlan", "")).isdigit() else 1
+            if v == int(vid):
+                return n
+        raise DriverError(f"UniFi: no network with VLAN {vid} on this site")
+
+    def vlan_rename(self, vid, name):
+        n = dict(self._network(vid))
+        old, n["name"] = n.get("name"), name
+        s = self._s()
+        url = f"{self.base}{self.prefix}/api/s/{self.vars.get('site', 'default')}/rest/networkconf/{n['_id']}"
+        r = s.put(url, json=n, timeout=15)
+        if r.status_code in (401, 403):
+            s = self._s(fresh=True)
+            r = s.put(url, json=n, timeout=15)
+        if r.status_code != 200:
+            raise DriverError(f"UniFi refused the rename (HTTP {r.status_code}): {r.text[:150]}")
+        with _lock:
+            _SNAPS.pop((self.host, self.vars.get("site", "default")), None)
+        return f"network {old!r} renamed to {name!r}"
+
     def vlans(self):
         """Networks defined in the controller (VLAN id + name); ports are reported by each UniFi device."""
         return [{"vlan_id": v, "name": n["name"], "tagged": [], "untagged": []}

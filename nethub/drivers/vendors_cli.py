@@ -14,6 +14,7 @@ class CiscoIOS(CliDriver):
 
 @register
 class DeltaCli(CliDriver):
+    vlan_rename_style = "fastpath"
     key, vendor, label = "delta_cli", "Delta", "Delta Electronics managed switch (SSH + SNMP)"
     notes = ("MulanV2 / FASTPATH-style CLI (prompt like '(MulanV2) (Config)#'): 'configure' enters config mode. "
              "Different firmware? Override per device via vars, e.g. "
@@ -25,6 +26,7 @@ class DeltaCli(CliDriver):
 
 @register
 class QuantaCli(CliDriver):
+    vlan_rename_style = "fastpath"
     key, vendor, label = "quanta_cli", "Quanta", "QuantaMesh switch (SSH + SNMP)"
     notes = ("QuantaMesh (ICOS/FASTPATH-style CLI). Switches running other NOS builds may need cli_* "
              "overrides in device vars.")
@@ -49,6 +51,7 @@ class QuantaCli(CliDriver):
 
 @register
 class NetgearCli(CliDriver):
+    vlan_rename_style = "fastpath"
     key, vendor, label = "netgear_cli", "Netgear", "Netgear managed switch M-series (SSH + SNMP)"
     notes = ("M4xxx/M5xxx/FASTPATH CLI over SSH. Web-only 'Smart' switches have no CLI: use credentials "
              "without a username and the device is monitored over SNMP only.")
@@ -63,6 +66,7 @@ class NetgearCli(CliDriver):
 
 @register
 class UbiquitiEdgeSwitch(CliDriver):
+    vlan_rename_style = "fastpath"
     key, vendor, label = "ubiquiti_edgeswitch", "Ubiquiti", "Ubiquiti EdgeSwitch (SSH + SNMP)"
     notes = "EdgeSwitch CLI (Cisco-like)."
     hints = ("edgeswitch", "edgeos switch")

@@ -13,7 +13,7 @@ from pathlib import Path
 from flask import Flask, Response, jsonify, request, send_from_directory, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from . import __version__, adopt, collect, config, core, crypto, db, drivers, monitor
+from . import __version__, adopt, collect, config, core, crypto, db, drivers, monitor, vlansync
 
 WEB = Path(__file__).parent / "web"
 CRED_PUBLIC = ("username", "snmp_version", "snmp_user", "snmp_port", "ssh_port", "snmp_level",
@@ -706,6 +706,25 @@ def create_app():
         with ThreadPoolExecutor(max_workers=16) as ex:
             res = list(ex.map(snmp_test_one, ids))
         return jsonify(tested=len(res), ok=sum(1 for r in res if r["ok"]), failed=sum(1 for r in res if not r["ok"]))
+
+    @app.get("/api/vlans/sync-plan")
+    @api()
+    def vlans_sync_plan():
+        return jsonify(plan=vlansync.plan())
+
+    @app.post("/api/vlans/sync")
+    @api()
+    def vlans_sync():
+        """Rename VLANs so every device uses one name: {names:{"10":"users"}, vlans:[10,20]|omitted, dry_run (default TRUE)}"""
+        d = body()
+        names = d.get("names") or {}
+        if not isinstance(names, dict) or any(not str(k).isdigit() or not isinstance(v, str) for k, v in names.items()):
+            return err("names must map VLAN ids to names")
+        only = {int(x) for x in d["vlans"]} if d.get("vlans") else None
+        if only is not None and only & vlansync.RESERVED:
+            return err("VLAN 1 and 1002-1005 are reserved and cannot be renamed")
+        dry = d.get("dry_run", True) is not False
+        return jsonify(vlansync.run(names, only, dry, request.user["username"]))
 
     @app.post("/api/adopt")
     @api()

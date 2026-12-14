@@ -101,10 +101,29 @@ async function adoptForm(targets) {
     if (!r.dry_run) route();
   }, "Run", h("div", { class: "mute", style: "font-size:12.5px" }, "NetHub logs in over SSH, backs up the config, adds SNMP, then checks that SNMP answers before saving the credential. The device keeps working throughout; only SNMP lines are added."));
 }
+function vlanSyncForm(plan) {
+  const vals = {}, dry = h("input", { type: "checkbox", checked: true }), inputs = {};
+  const box = h("div", {}, plan.map(p => {
+    vals[p.vlan_id] = p.proposed;
+    inputs[p.vlan_id] = h("input", { value: p.proposed, style: "width:200px", oninput: e => vals[p.vlan_id] = e.target.value });
+    return h("div", { class: "card", style: "margin-bottom:8px" }, h("div", { class: "bar", style: "margin:0 0 6px" }, h("b", {}, "VLAN " + p.vlan_id), h("span", { class: "mute" }, "currently: " + (p.options.join(", ") || "-")), h("span", { class: "sp" }), "Name for all devices: ", inputs[p.vlan_id]),
+      h("div", { class: "mute" }, p.changes.map(c => `${c.device} (${c.from || "unnamed"})${c.supported ? "" : " - not supported: " + c.reason}`).join(" · ")));
+  }));
+  const ov = h("div", { class: "modal", onmousedown: e => e.target === ov && ov.remove() }, h("div", { class: "box", style: "width:min(780px,100%)" },
+    h("h3", {}, "Make VLAN names match"),
+    h("div", { class: "mute", style: "margin-bottom:10px" }, "Pick one name per VLAN (the most common one is pre-filled). NetHub renames it on every device that differs, after backing each one up. UniFi names are changed on the controller."),
+    box, h("label", { class: "mute" }, dry, " Dry run (show the commands, change nothing)"),
+    h("div", { class: "bar", style: "justify-content:flex-end;margin:10px 0 0" }, h("button", { onclick: () => ov.remove() }, "Cancel"),
+      h("button", { class: "pri", onclick: guard(async () => {
+        const r = await api("/vlans/sync", "POST", { names: vals, vlans: plan.map(p => p.vlan_id), dry_run: dry.checked });
+        ov.remove(); adoptResults(r); if (!r.dry_run) route();
+      }) }, "Run"))));
+  document.body.append(ov);
+}
 function adoptResults(r) {
   const close = () => ov.remove(), cls = s => s === "ok" ? "up" : s === "dry" ? "info" : s === "unverified" ? "warning" : "down";
   const ov = h("div", { class: "modal", onmousedown: e => e.target === ov && close() }, h("div", { class: "box", style: "width:min(780px,100%)" },
-    h("h3", {}, r.dry_run ? "Dry run - nothing was changed" : "Adoption results"),
+    h("h3", {}, r.dry_run ? "Dry run - nothing was changed" : (r.title || "Adoption results")),
     r.generated_community && h("div", { class: "warnbar" }, "Generated SNMP community: ", h("b", { class: "mono" }, r.generated_community), " - saved (encrypted) in the new credential and shown only this once."),
     r.dry_run && h("div", { class: "mute", style: "margin-bottom:10px" }, "Review the commands, then run again with the dry-run box unticked."),
     r.results.map(x => h("div", { class: "card", style: "margin-bottom:10px" }, h("div", { class: "bar", style: "margin-bottom:6px" }, h("b", {}, x.device), h("span", { class: "mono mute" }, x.host), pill(x.status === "dry" ? "dry run" : x.status, cls(x.status))),
@@ -360,7 +379,8 @@ views.vlans = async el => {
     r.sources.failed.length > 0 && h("div", { class: "warnbar" }, "Could not read VLANs from: " + r.sources.failed.slice(0, 6).map(x => `${x.device} (${x.error})`).join("; ") + (r.sources.failed.length > 6 ? ` and ${r.sources.failed.length - 6} more` : "")),
     h("div", { class: "bar" }, inp, h("span", { class: "sp" }),
       h("button", { onclick: guard(async () => { const x = await api("/collect", "POST", { kinds: ["vlans"] }); toast(`Refreshed ${x.devices} device(s)`); route(); }) }, "Refresh from devices"),
-      h("button", { class: "pri", onclick: () => go("config") }, "Create / change a VLAN…")), box);
+      r.vlans.some(v => v.mismatch) && h("button", { class: "pri", onclick: guard(async () => { const p = await api("/vlans/sync-plan"); p.plan.length ? vlanSyncForm(p.plan) : toast("Names already match everywhere (VLAN 1 is never renamed)"); }) }, "Sync VLAN names…"),
+      h("button", { onclick: () => go("config") }, "Create / change a VLAN…")), box);
   draw();
 };
 

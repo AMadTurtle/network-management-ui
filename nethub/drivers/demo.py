@@ -55,6 +55,9 @@ class Demo(Driver):
         rows.append({"mac": "de:ad:be:ef:00:01", "kind": "wired", "port": "Gi1/0/1", "vlan": 10})
         return rows
 
+    def vlan_rename_lines(self, vid, name):
+        return [f"vlan {vid}", f"name {name}"]
+
     snmp_on = {}                         # device id -> community, for tests and demos
 
     def snmp_plan(self, spec):

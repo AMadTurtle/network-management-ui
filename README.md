@@ -31,6 +31,14 @@ with secrets masked. Anything not verified saves nothing. Every real run takes a
 - Unknown CLI dialect? Set the device var `cli_snmp_lines` to override the commands.
 - UniFi has no SNMP adopt path; enable SNMP in the controller.
 
+## Making VLAN names match
+
+On the VLANs page, **Sync VLAN names...** lists every VLAN whose name differs between devices, with the most common name
+pre-filled (editable). It renames the VLAN on each device that differs, after a config backup, and dry run is the default.
+VLAN 1 and 1002-1005 are never touched. CLI switches accept letters, digits, `_ . -` only (max 32); UniFi names are changed
+on the controller. Cisco uses `vlan N` / `name X`; Quanta, Delta, Netgear and EdgeSwitch use `vlan database` / `vlan name N X`
+(check the dry run first; override per device with the `cli_vlan_rename_lines` variable, using `{vid}` and `{name}`).
+
 ## Platform support (read this)
 
 NetHub talks to devices with SNMP (net-snmp tools) and SSH (paramiko). The driver for each platform is a small Python class; these are **best-effort and need a smoke test against your real firmware**:

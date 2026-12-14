@@ -267,6 +267,21 @@ class CliDriver(Driver):
         info = super().identify() if self.has_snmp() else {}
         return info
 
+    vlan_rename_style = "ios"    # "ios": vlan N / name X.  "fastpath": vlan database / vlan name N X
+
+    def vlan_rename_lines(self, vid, name):
+        custom = self.vars.get("cli_vlan_rename_lines")      # per-device override, {vid} and {name} are filled in
+        if custom:
+            if not isinstance(custom, list):
+                raise DriverError("cli_vlan_rename_lines must be a list of command strings")
+            return [str(c).format(vid=int(vid), name=name) for c in custom]
+        if self.vlan_rename_style == "fastpath":
+            return ["vlan database", f"vlan name {int(vid)} {name}", "exit"]
+        return [f"vlan {int(vid)}", f"name {name}", "exit"]
+
+    def vlan_rename(self, vid, name):
+        return self.push(self.vlan_rename_lines(vid, name), save=True)
+
     def snmp_plan(self, spec):
         custom = self.vars.get("cli_snmp_lines")        # per-device override for unusual firmware
         fields = {"community": spec.get("community", ""), "location": spec.get("location", ""),
