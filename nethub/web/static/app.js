@@ -384,19 +384,23 @@ views.vlans = async el => {
   draw();
 };
 
-views.connections = async el => {
-  const f = S.cf || (S.cf = { q: "", kind: "", device_id: "", vlan: "", edge_only: "" });
+views.connections = el => connView(el, { key: "cf", infra: "", title: "Active connections", sub: "Every client NetHub can see across your switches, routers and controllers, merged into one row per device. Collected every 5 minutes.", file: "nethub-connections.csv" });
+views.clients = el => connView(el, { key: "cl", infra: "hide", title: "Clients", sub: "Connected end devices: PCs, phones, printers, cameras, IoT. Network equipment (switches, APs, routers NetHub manages, and anything you mark as network gear) is hidden. Collected every 5 minutes.", file: "nethub-clients.csv" });
+async function connView(el, o) {
+  const f = S[o.key] || (S[o.key] = { q: "", kind: "", device_id: "", vlan: "", edge_only: "" }), canEdit = S.user.role === "admin";
+  f.infra = o.infra;
   const devs = await api("/devices?limit=2000"), box = h("div", {}), info = h("div", { class: "mute", style: "margin-bottom:6px" });
   let last = null;
   const load = guard(async () => {
     const r = last = await api("/clients?" + new URLSearchParams(Object.fromEntries(Object.entries(f).filter(([, v]) => v))));
-    info.textContent = `${r.total} client${r.total == 1 ? "" : "s"} (${r.kinds.wired} wired, ${r.kinds.wireless} wireless, ${r.kinds.arp} known only from ARP)` + (r.total > r.items.length ? ` - showing first ${r.items.length}` : "") + (r.last_collected ? ` · updated ${fmt.ago(r.last_collected)}` : "");
+    info.textContent = `${r.total} client${r.total == 1 ? "" : "s"} (${r.kinds.wired} wired, ${r.kinds.wireless} wireless, ${r.kinds.arp} known only from ARP)` + (r.hidden_infra ? `, ${r.hidden_infra} network device${r.hidden_infra == 1 ? "" : "s"} hidden` : "") + (r.total > r.items.length ? ` - showing first ${r.items.length}` : "") + (r.last_collected ? ` · updated ${fmt.ago(r.last_collected)}` : "");
     const warn = r.failed.length ? h("div", { class: "warnbar" }, "Could not read clients from: " + r.failed.slice(0, 5).map(x => `${x.device} (${x.error})`).join("; ")) : null;
     box.replaceChildren(warn, table([
       { h: "Client", f: c => c.hostname || "–" }, { h: "MAC", cls: "mono", f: c => c.mac }, { h: "IP", cls: "mono", f: c => c.ip || "–" },
       { h: "Connected to", f: c => h("span", {}, c.device, " · ", c.port || "–", c.ssid ? ` (${c.ssid})` : "", c.uplink ? h("span", { class: "pill", style: "margin-left:6px", title: `${c.macs_on_port} MACs on this port: likely an uplink to an unmanaged switch or trunk` }, "uplink") : "") },
       { h: "VLAN", num: 1, f: c => c.vlan ?? "–" }, { h: "Type", f: c => pill(c.kind, c.kind === "wireless" ? "info" : "") }, { h: "Signal", num: 1, f: c => c.signal != null ? c.signal + " dBm" : "–" },
-      { h: "Also seen on", cls: "wrap", f: c => c.seen_on.join(", ") || "" }, { h: "First seen", f: c => fmt.ago(c.first_seen) }, { h: "Last seen", f: c => fmt.ago(c.last_seen) }],
+      { h: "Also seen on", cls: "wrap", f: c => c.seen_on.join(", ") || "" }, { h: "First seen", f: c => fmt.ago(c.first_seen) }, { h: "Last seen", f: c => fmt.ago(c.last_seen) },
+      { h: "", f: c => canEdit && h("button", { title: c.infra ? "This is a normal client, not network gear" : "This is network gear: hide it from Clients", onclick: guard(async e => { e.stopPropagation(); await api("/clients/flag", "POST", { mac: c.mac, infra: !c.infra }); toast(c.infra ? "Marked as a normal client" : "Marked as network equipment"); load(); }) }, c.infra ? "Not gear" : "Network gear") }],
       r.items, { click: c => go("device/" + c.device_id), empty: "No clients yet. Press Refresh. Switches need SNMP credentials (MAC table), routers/firewalls provide IP addresses via ARP; UniFi controllers list wireless clients." }));
   });
   const sel = (k, opts) => h("select", { onchange: e => { f[k] = e.target.value; load(); } }, opts.map(([v, l]) => h("option", { value: v, selected: String(f[k]) === String(v) }, l)));
@@ -404,10 +408,10 @@ views.connections = async el => {
     if (!last) return;
     const rows = [["hostname", "mac", "ip", "device", "port", "ssid", "vlan", "type", "first_seen", "last_seen"], ...last.items.map(c => [c.hostname, c.mac, c.ip, c.device, c.port, c.ssid, c.vlan, c.kind, new Date(c.first_seen * 1000).toISOString(), new Date(c.last_seen * 1000).toISOString()])];
     const text = rows.map(r => r.map(v => { v = v == null ? "" : String(v); if (/^[=+\-@]/.test(v)) v = "'" + v; return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(",")).join("\n");
-    const a = h("a", { href: URL.createObjectURL(new Blob([text], { type: "text/csv" })), download: "nethub-connections.csv" }); document.body.append(a); a.click(); a.remove();
+    const a = h("a", { href: URL.createObjectURL(new Blob([text], { type: "text/csv" })), download: o.file }); document.body.append(a); a.click(); a.remove();
   };
   S.refresh = load;
-  el.append(h("h1", {}, "Active connections"), h("div", { class: "sub" }, "Every client NetHub can see across your switches, routers and controllers, merged into one row per device. Collected every 5 minutes."),
+  el.append(h("h1", {}, o.title), h("div", { class: "sub" }, o.sub),
     h("div", { class: "bar" }, h("input", { type: "search", placeholder: "Search MAC, IP, hostname, port, SSID…", value: f.q, oninput: e => { f.q = e.target.value; clearTimeout(S.dt); S.dt = setTimeout(load, 250); } }),
       sel("kind", [["", "Any type"], ["wired", "Wired"], ["wireless", "Wireless"], ["arp", "ARP only"]]), sel("device_id", [["", "Any device"], ...devs.items.map(d => [d.id, d.name])]),
       h("input", { type: "number", placeholder: "VLAN", style: "width:90px", value: f.vlan, oninput: e => { f.vlan = e.target.value; clearTimeout(S.dt); S.dt = setTimeout(load, 300); } }),
@@ -497,7 +501,7 @@ views.snmp = async el => {
 };
 
 /* ---------- shell / routing ---------- */
-const NAV = [["dashboard", "Overview"], ["devices", "Devices"], ["connections", "Connections"], ["vlans", "VLANs"], ["wifi", "WiFi"], ["snmp", "SNMP"], ["events", "Events"], ["config", "Configuration"], ["discovery", "Discovery"], ["settings", "Settings"]];
+const NAV = [["dashboard", "Overview"], ["devices", "Devices"], ["clients", "Clients"], ["connections", "Connections"], ["vlans", "VLANs"], ["wifi", "WiFi"], ["snmp", "SNMP"], ["events", "Events"], ["config", "Configuration"], ["discovery", "Discovery"], ["settings", "Settings"]];
 function go(p) { location.hash = "#/" + p; }
 let seq = 0;
 async function route() {

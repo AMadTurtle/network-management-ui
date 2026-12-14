@@ -54,6 +54,13 @@ passphrases are never stored, logged or echoed. Only fields you change are sent.
 - SSIDs allow letters, digits, spaces and common punctuation; no quotes, backslash, `$` or backtick (they end up in shell/JSON).
 - Existing OpenWrt config backups (`uci export`) contain WiFi keys, as before: restrict who can read backups.
 
+## Clients tab
+
+**Clients** lists connected end devices only (PCs, phones, printers, cameras, IoT). Network gear is hidden: anything seen with the
+IP of a device NetHub manages, UniFi devices read through their controller, and anything you mark with the **Network gear**
+button on a row (a switch or AP NetHub does not manage, say). **Not gear** reverses a wrong guess. The **Connections** page
+still shows everything.
+
 ## Platform support (read this)
 
 NetHub talks to devices with SNMP (net-snmp tools) and SSH (paramiko). The driver for each platform is a small Python class; these are **best-effort and need a smoke test against your real firmware**:

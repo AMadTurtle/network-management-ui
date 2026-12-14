@@ -70,3 +70,23 @@ ok(c.post("/api/devices/bulk", json={"ids": [A]}, headers=H).status_code == 400,
 v = app.test_client(); v.post("/api/login", json={"username": "x", "password": "y"})
 ok(v.get("/api/vlans").status_code == 401, "new endpoints need auth")
 print("ALL PASS")
+
+# ---- Clients tab: network gear is hidden ----
+import json as _j
+from nethub import collect as _c, db as _db
+_dev = lambda n, h_, v="{}": _db.ex("INSERT INTO devices(name,host,vendor,driver,vars,created) VALUES(?,?,?,?,?,1)", (n, h_, "x", "generic", v))
+_sw, _ap = _dev("gear-sw", "10.77.0.2"), _dev("gear-ap", "10.77.0.3", _j.dumps({"unifi_mac": "aa:aa:aa:00:00:09"}))
+_c.store_clients(_sw, [{"mac": "aa:aa:aa:00:00:01", "kind": "arp", "ip": "10.77.0.3"},        # the AP, learned through ARP
+                       {"mac": "aa:aa:aa:00:00:09", "kind": "wired", "port": "Gi1/0/2"},       # the AP again, by its unifi_mac
+                       {"mac": "aa:aa:aa:00:00:02", "kind": "wired", "port": "Gi1/0/3", "ip": "10.77.0.50", "hostname": "laptop"},
+                       {"mac": "aa:aa:aa:00:00:03", "kind": "wired", "port": "Gi1/0/4", "ip": "10.77.0.51", "hostname": "oddswitch"}])
+_r = _c.merged_clients(infra="hide"); _macs = {x["mac"] for x in _r["items"]}
+assert "aa:aa:aa:00:00:01" not in _macs and "aa:aa:aa:00:00:09" not in _macs, _macs          # known devices hidden
+assert {"aa:aa:aa:00:00:02", "aa:aa:aa:00:00:03"} <= _macs and _r["hidden_infra"] == 2
+assert {x["mac"] for x in _c.merged_clients(infra="only")["items"]} == {"aa:aa:aa:00:00:01", "aa:aa:aa:00:00:09"}
+assert len(_c.merged_clients()["items"]) >= 4                                                   # default view unchanged
+_db.ex("INSERT INTO client_flags(mac,infra,ts) VALUES('aa:aa:aa:00:00:03',1,1)")                 # user flags a switch we don't manage
+_db.ex("INSERT INTO client_flags(mac,infra,ts) VALUES('aa:aa:aa:00:00:01',0,1)")                 # ... and un-hides one
+_macs = {x["mac"] for x in _c.merged_clients(infra="hide")["items"]}
+assert "aa:aa:aa:00:00:03" not in _macs and "aa:aa:aa:00:00:01" in _macs
+print("clients tab / network-gear filter PASS")

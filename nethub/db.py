@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS clients(device_id INTEGER NOT NULL REFERENCES devices
   kind TEXT NOT NULL, ip TEXT, hostname TEXT, port TEXT, vlan INTEGER, ssid TEXT, signal INTEGER,
   first_seen REAL, last_seen REAL, PRIMARY KEY(device_id, mac, kind));
 CREATE INDEX IF NOT EXISTS idx_clients_mac ON clients(mac);
+CREATE TABLE IF NOT EXISTS client_flags(mac TEXT PRIMARY KEY, infra INTEGER NOT NULL, ts REAL);
 CREATE TABLE IF NOT EXISTS collect_state(device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE, kind TEXT NOT NULL,
   ts REAL, ok INTEGER, error TEXT, count INTEGER, PRIMARY KEY(device_id, kind));
 CREATE TABLE IF NOT EXISTS snmp_state(device_id INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE, ts REAL, ok INTEGER,

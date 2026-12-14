@@ -91,7 +91,26 @@ def vlan_overview():
     return res
 
 
-def merged_clients(q="", device_id=None, vlan=None, kind="", edge_only=False, limit=1000):
+def infra_info():
+    """(host_ips, auto_macs, flags): what counts as network gear. A MAC is gear when it was seen with the IP of a managed device,
+    belongs to a UniFi device NetHub reads through its controller, or the user flagged it; an explicit 'not gear' flag wins."""
+    devs = db.q("SELECT host, vars FROM devices")
+    hosts = {d["host"] for d in devs if d["host"]}
+    macs = set()
+    for d in devs:
+        try:
+            m = norm_mac((json.loads(d["vars"] or "{}")).get("unifi_mac"))
+        except (ValueError, TypeError):
+            m = None
+        if m:
+            macs.add(m)
+    for r in db.q("SELECT DISTINCT mac, ip FROM clients WHERE ip IS NOT NULL"):
+        if r["ip"] in hosts:
+            macs.add(r["mac"])
+    return hosts, macs, {r["mac"]: bool(r["infra"]) for r in db.q("SELECT mac, infra FROM client_flags")}
+
+
+def merged_clients(q="", device_id=None, vlan=None, kind="", edge_only=False, limit=1000, infra="all"):
     """One row per MAC. Location comes from the most 'edge' sighting (wireless AP, or the wired port that has
     learned the fewest MACs); IP and hostname are filled in from any source (ARP caches, DHCP, UniFi)."""
     rows = db.q("SELECT c.*, d.name device FROM clients c JOIN devices d ON d.id=c.device_id")
@@ -113,6 +132,15 @@ def merged_clients(q="", device_id=None, vlan=None, kind="", edge_only=False, li
                     "ssid": best["ssid"], "signal": best["signal"], "uplink": n_on_port >= UPLINK_MACS, "macs_on_port": n_on_port,
                     "first_seen": min(r["first_seen"] for r in rs), "last_seen": max(r["last_seen"] for r in rs),
                     "seen_on": sorted({r["device"] for r in rs if r["device_id"] != best["device_id"]})})
+    hosts, auto, flags = infra_info()
+    for c in out:
+        c["infra"] = flags[c["mac"]] if c["mac"] in flags else (c["mac"] in auto or c["ip"] in hosts)
+        c["flagged"] = c["mac"] in flags
+    hidden = sum(1 for c in out if c["infra"]) if infra == "hide" else 0
+    if infra == "hide":
+        out = [c for c in out if not c["infra"]]
+    elif infra == "only":
+        out = [c for c in out if c["infra"]]
     ql = q.lower().strip()
     def keep(c):
         if device_id and c["device_id"] != device_id: return False
@@ -122,5 +150,5 @@ def merged_clients(q="", device_id=None, vlan=None, kind="", edge_only=False, li
         return not ql or any(ql in str(c[k] or "").lower() for k in ("mac", "ip", "hostname", "device", "port", "ssid"))
     out = [c for c in out if keep(c)]
     out.sort(key=lambda c: (c["device"] or "", c["port"] or "", c["mac"]))
-    return {"total": len(out), "items": out[:limit],
+    return {"total": len(out), "items": out[:limit], "hidden_infra": hidden,
             "kinds": {k: sum(1 for c in out if c["kind"] == k) for k in ("wired", "wireless", "arp")}}

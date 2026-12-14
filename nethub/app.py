@@ -629,12 +629,28 @@ def create_app():
         a = request.args
         res = collect.merged_clients(a.get("q", ""), int(a["device_id"]) if a.get("device_id") else None,
                                      int(a["vlan"]) if a.get("vlan") else None, a.get("kind", ""),
-                                     a.get("edge_only") == "1", min(int(a.get("limit", 1000)), 20000))
+                                     a.get("edge_only") == "1", min(int(a.get("limit", 1000)), 20000),
+                                     a.get("infra") if a.get("infra") in ("hide", "only") else "all")
         st = db.q("SELECT cs.device_id, d.name device, cs.ts, cs.error FROM collect_state cs JOIN devices d ON d.id=cs.device_id "
                   "WHERE cs.kind='clients' AND cs.ok=0")
         res["failed"] = st
         res["last_collected"] = (db.one("SELECT MAX(ts) m FROM collect_state WHERE kind='clients' AND ok=1") or {}).get("m")
         return jsonify(res)
+
+    @app.post("/api/clients/flag")
+    @api()
+    def clients_flag():
+        """{mac, infra: true|false|null}: mark a client as network equipment, as a normal client, or clear the mark."""
+        d = body()
+        mac = collect.norm_mac(d.get("mac"))
+        if not mac:
+            return err("invalid MAC address")
+        if d.get("infra") is None:
+            db.ex("DELETE FROM client_flags WHERE mac=?", (mac,))
+        else:
+            db.ex("INSERT INTO client_flags(mac,infra,ts) VALUES(?,?,?) ON CONFLICT(mac) DO UPDATE SET infra=excluded.infra, ts=excluded.ts",
+                  (mac, 1 if d["infra"] else 0, time.time()))
+        return jsonify(ok=True)
 
     @app.post("/api/collect")
     @api()
