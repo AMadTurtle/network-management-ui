@@ -54,6 +54,8 @@ CREATE TABLE IF NOT EXISTS clients(device_id INTEGER NOT NULL REFERENCES devices
   kind TEXT NOT NULL, ip TEXT, hostname TEXT, port TEXT, vlan INTEGER, ssid TEXT, signal INTEGER,
   first_seen REAL, last_seen REAL, PRIMARY KEY(device_id, mac, kind));
 CREATE INDEX IF NOT EXISTS idx_clients_mac ON clients(mac);
+CREATE TABLE IF NOT EXISTS guests(device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE, vmid INTEGER NOT NULL, name TEXT, type TEXT, node TEXT,
+  status TEXT, cpus INTEGER, cpu_pct REAL, mem INTEGER, maxmem INTEGER, disk INTEGER, uptime_s INTEGER, tags TEXT, nics TEXT, updated REAL, PRIMARY KEY(device_id, vmid));
 CREATE TABLE IF NOT EXISTS neighbors(device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE, port TEXT NOT NULL, proto TEXT,
   remote_name TEXT, remote_port TEXT, remote_descr TEXT, remote_chassis TEXT, updated REAL);
 CREATE INDEX IF NOT EXISTS idx_neighbors_dev ON neighbors(device_id);

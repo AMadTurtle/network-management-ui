@@ -258,7 +258,7 @@ views.device = async (el, id) => {
       d.caps.includes("inventory") && act("Import adopted devices", async () => { const r = await api(`/devices/${id}/inventory-import`, "POST"); toast(`Imported ${r.imported} new, converted ${r.updated || 0} existing (of ${r.total})`); }),
       act("Edit", async () => deviceForm(d, drv, creds, groups)), act("Delete", async () => confirmBox(`Delete ${d.name} and its history?`, guard(async () => { await api("/devices/" + id, "DELETE"); go("devices"); })), "dng")),
     d.last_error && h("div", { class: "warnbar" }, "Last poll problem: " + d.last_error),
-    h("div", { class: "tabs" }, ["overview", "interfaces", "config", "history"].map(t => h("a", { class: tab === t ? "on" : "", onclick: () => { S.tab = t; route(); } }, t[0].toUpperCase() + t.slice(1)))));
+    h("div", { class: "tabs" }, ["overview", "interfaces", ...(d.caps.includes("guests") ? ["guests"] : []), "config", "history"].map(t => h("a", { class: tab === t ? "on" : "", onclick: () => { S.tab = t; route(); } }, t[0].toUpperCase() + t.slice(1)))));
   const body = h("div", {}); el.append(body);
   if (tab === "overview") {
     const m = await api(`/devices/${id}/metrics?hours=${S.hours || 24}`);
@@ -276,6 +276,8 @@ views.device = async (el, id) => {
           ...[["Vendor", d.vendor], ["Driver", d.driver], ["Model", d.model || "–"], ["Firmware", d.firmware || "–"], ["Description", d.sysdescr || "–"], ["Uptime", fmt.up(d.uptime_s)], ["Latency", fmt.ms(d.latency_ms)],
             ["Last seen", fmt.ago(d.last_seen)], ["Group", d.group_name || "–"], ["Credentials", d.cred_name || "–"], ["Site", d.site || "–"], ["Tags", d.tags || "–"]].flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]))),
         h("div", { class: "card" }, h("h2", {}, "Latency"), chart(lat, { unit: v => v.toFixed(0) + "ms" })), h("div", { class: "card" }, h("h2", {}, "Errors"), chart(er, { unit: v => Math.round(v) }))));
+  } else if (tab === "guests") {
+    body.append(guestTable(await api(`/devices/${id}/guests`), false));
   } else if (tab === "interfaces") {
     const ifs = await api(`/devices/${id}/interfaces`);
     body.append(table([{ h: "Port", f: r => r.name }, { h: "Description", f: r => r.alias || "" }, { h: "Neighbor", cls: "wrap", f: r => nbCell(r) }, { h: "Admin", f: r => r.admin === 1 ? "up" : "down" }, { h: "Link", f: r => h("span", {}, dot(r.oper === 1 ? "up" : r.admin === 1 ? "down" : ""), r.oper === 1 ? "up" : "down") },
@@ -582,6 +584,26 @@ views.interfaces = async el => {
   draw();
 };
 
+const gib = b => b ? (b / 1073741824).toFixed(b >= 10737418240 ? 0 : 1) + " GB" : "–";
+function guestTable(rows, withHost) {
+  const st = s => pill(s, s === "running" ? "up" : s === "template" ? "info" : "down");
+  return table([withHost && { h: "Host", f: g => g.device }, { h: "ID", num: 1, f: g => g.vmid }, { h: "Name", f: g => h("b", {}, g.name) }, { h: "Type", f: g => g.type === "qemu" ? "VM" : "CT" },
+    { h: "Status", f: g => st(g.status) }, { h: "Node", f: g => g.node }, { h: "CPU", num: 1, f: g => g.status === "running" ? `${g.cpu_pct}% of ${g.cpus}` : g.cpus || "–" },
+    { h: "Memory", num: 1, f: g => g.status === "running" ? `${gib(g.mem)} / ${gib(g.maxmem)}` : gib(g.maxmem) }, { h: "Disk", num: 1, f: g => gib(g.disk) }, { h: "Uptime", f: g => g.status === "running" ? fmt.up(g.uptime_s) : "–" },
+    { h: "Network", cls: "wrap", f: g => h("span", {}, ...g.nics.flatMap((n, k) => [k ? h("br") : null, h("span", { class: "mono", title: n.mac }, `${n.nic}: ${n.bridge || "?"}${n.vlan ? " vlan " + n.vlan : ""}${n.ip ? " · " + n.ip : ""}`)])) },
+    { h: "Tags", f: g => g.tags || "" }].filter(Boolean), rows, { empty: "No guests collected yet (they refresh every 5 minutes; check the host's API token)." });
+}
+views.guests = async el => {
+  const r = await api("/guests"), f = S.gf || (S.gf = { q: "", st: "all" }), box = h("div", {});
+  const draw = () => { const q = f.q.toLowerCase(); box.replaceChildren(guestTable(r.guests.filter(g => (f.st === "all" || g.status === f.st) && (!q || [g.name, g.device, g.tags, String(g.vmid), ...g.nics.flatMap(n => [n.ip, n.mac])].some(x => (x || "").toLowerCase().includes(q)))), true)); };
+  const bad = r.hosts.filter(x => x.error);
+  el.append(h("h1", {}, "Guests"), h("div", { class: "sub" }, `${r.guests.length} VMs and containers on ${r.hosts.length} Proxmox host${r.hosts.length == 1 ? "" : "s"} · ${r.running} running`),
+    bad.length > 0 && h("div", { class: "warnbar" }, bad.map(x => `${x.name}: ${x.error}`).join(" · ")),
+    h("div", { class: "bar" }, h("input", { type: "search", placeholder: "Search name, ID, IP, MAC, tag…", value: f.q, oninput: e => { f.q = e.target.value; draw(); } }),
+      h("select", { onchange: e => { f.st = e.target.value; draw(); } }, ["all", "running", "stopped", "template"].map(o => h("option", { value: o, selected: f.st === o }, o)))), box);
+  draw();
+};
+
 views.analysis = async el => {
   const canEdit = S.user.role === "admin", sevCls = x => x === "critical" ? "down" : x === "warning" ? "warning" : "info";
   el.append(h("h1", {}, "Analysis"), h("div", { class: "sub" }, "Bottlenecks and risky settings found in live port statistics (utilisation, errors, link-speed mismatches via LLDP) and in the latest config backup of each device. Fixes are generated by NetHub and pushed with a dry run first; a backup is taken before any change."));
@@ -654,7 +676,7 @@ views.snmp = async el => {
 };
 
 /* ---------- shell / routing ---------- */
-const NAV = [["dashboard", "Overview"], ["devices", "Devices"], ["clients", "Clients"], ["interfaces", "Interfaces"], ["analysis", "Analysis"], ["vlans", "VLANs"], ["wifi", "WiFi"], ["snmp", "SNMP"], ["events", "Events"], ["config", "Configuration"], ["discovery", "Discovery"], ["settings", "Settings"]];
+const NAV = [["dashboard", "Overview"], ["devices", "Devices"], ["clients", "Clients"], ["interfaces", "Interfaces"], ["guests", "Guests"], ["analysis", "Analysis"], ["vlans", "VLANs"], ["wifi", "WiFi"], ["snmp", "SNMP"], ["events", "Events"], ["config", "Configuration"], ["discovery", "Discovery"], ["settings", "Settings"]];
 function go(p) { location.hash = "#/" + p; }
 let seq = 0;
 async function route() {

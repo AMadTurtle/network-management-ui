@@ -274,6 +274,21 @@ def create_app():
         except Exception as e:
             return err(str(e), 502)
 
+    @app.get("/api/guests")
+    @api()
+    def guests_all():
+        """VMs and containers of every Proxmox host (collected every 5 min)."""
+        g = collect.guests_list()
+        st = {r["device_id"]: r for r in db.q("SELECT device_id, ts, ok, error FROM collect_state WHERE kind='guests'")}
+        hosts = [dict(id=d["id"], name=d["name"], ts=(st.get(d["id"]) or {}).get("ts"), error=(st.get(d["id"]) or {}).get("error"))
+                 for d in db.q("SELECT id, name, driver FROM devices ORDER BY name COLLATE NOCASE") if "guests" in drivers.get(d["driver"]).capabilities]
+        return jsonify(guests=g, hosts=hosts, running=sum(1 for x in g if x["status"] == "running"))
+
+    @app.get("/api/devices/<int:i>/guests")
+    @api()
+    def device_guests(i):
+        return jsonify(collect.guests_list(i))
+
     @app.get("/api/devices/<int:i>/interfaces")
     @api()
     def device_ifaces(i):
@@ -691,7 +706,7 @@ def create_app():
     def collect_now():
         """Collect now for one device (device_id) or all collectable devices. kinds: vlans, clients."""
         d = body()
-        kinds = [k for k in d.get("kinds", ["vlans", "clients", "neighbors"]) if k in collect.INTERVALS]
+        kinds = [k for k in d.get("kinds", ["vlans", "clients", "neighbors", "guests"]) if k in collect.INTERVALS]
         ids = [int(d["device_id"])] if d.get("device_id") else [r["id"] for r in db.q("SELECT id FROM devices WHERE enabled=1 AND status!='down'")]
 
         def one(i):

@@ -210,6 +210,7 @@ Driver `proxmox` (read-only, HTTPS API on port 8006). Create an API token (Datac
   community to the same credential (and install `snmpd` on the host) to get speeds, counters, errors and LLDP neighbors.
 - **VLANs**: VLAN interfaces plus the VLAN tags used by guest NICs (guests show as untagged members, the bridge as tagged).
 - **Clients**: every VM / container NIC with MAC, bridge, VLAN tag, hostname and static IP, so guests show up on the Clients page.
+- **Guests**: every VM and container of the cluster (status, CPU, memory, disk, uptime, tags, NICs with bridge/VLAN/IP) on the **Guests** page and in a **Guests** tab on each Proxmox host, refreshed every 5 minutes.
 - **Backups / diff**: the network configuration and all guest NIC settings as text; changes appear as config diffs.
 - **Alerts**: a cluster node going offline or the cluster losing quorum.
 

@@ -6,7 +6,7 @@ import time
 
 from . import db
 
-INTERVALS = {"vlans": 900, "clients": 300, "neighbors": 300}     # seconds between collections per device
+INTERVALS = {"vlans": 900, "clients": 300, "neighbors": 300, "guests": 300}     # seconds between collections per device
 UPLINK_MACS = 24                               # a wired port that has learned >= this many MACs is treated as an uplink/trunk
 
 
@@ -28,6 +28,24 @@ def store_vlans(dev_id, rows):
         c.executemany("INSERT OR REPLACE INTO vlans(device_id,vlan_id,name,tagged,untagged,updated) VALUES(?,?,?,?,?,?)",
                       [(dev_id, int(r["vlan_id"]), r.get("name", ""), json.dumps(r.get("tagged", [])),
                         json.dumps(r.get("untagged", [])), now) for r in rows])
+
+
+def store_guests(dev_id, rows):
+    now = time.time()
+    with db.tx() as c:
+        c.execute("DELETE FROM guests WHERE device_id=?", (dev_id,))
+        c.executemany("INSERT OR REPLACE INTO guests(device_id,vmid,name,type,node,status,cpus,cpu_pct,mem,maxmem,disk,uptime_s,tags,nics,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      [(dev_id, g["vmid"], g["name"], g["type"], g["node"], g["status"], g["cpus"], g["cpu_pct"], g["mem"], g["maxmem"], g["disk"], g["uptime_s"],
+                        g["tags"], json.dumps(g["nics"]), now) for g in rows])
+    return len(rows)
+
+
+def guests_list(dev_id=None):
+    out = []
+    for r in db.q("SELECT g.*, d.name device FROM guests g JOIN devices d ON d.id=g.device_id" + (" WHERE g.device_id=?" if dev_id else "") + " ORDER BY d.name COLLATE NOCASE, g.node, g.vmid",
+                  (dev_id,) if dev_id else ()):
+        out.append(dict(r, nics=json.loads(r["nics"] or "[]")))
+    return out
 
 
 def store_neighbors(dev_id, rows):
@@ -84,7 +102,7 @@ def collect(dev, drv, kinds=None, force=False):
                 report[kind] = "needs SNMP credentials"
                 continue
             n = len(rows)
-            {"vlans": store_vlans, "clients": store_clients, "neighbors": store_neighbors}[kind](dev["id"], rows)
+            {"vlans": store_vlans, "clients": store_clients, "neighbors": store_neighbors, "guests": store_guests}[kind](dev["id"], rows)
             _state(dev["id"], kind, 1, None, n)
             report[kind] = n
         except Exception as e:

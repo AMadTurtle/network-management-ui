@@ -102,6 +102,22 @@ def build_vlans(net, nics):
     return sorted(by.values(), key=lambda x: x["vlan_id"])
 
 
+def build_guests(resources, configs):
+    """resources: /cluster/resources?type=vm rows; configs: {(node, type, vmid): config dict} -> one row per VM / container / template."""
+    rows = []
+    for r in resources or []:
+        if r.get("type") not in ("qemu", "lxc") or not _int(r.get("vmid")):
+            continue
+        cfg = configs.get((r.get("node"), r["type"], _int(r["vmid"]))) or {}
+        nics = [{"nic": n["nic"], "mac": n["mac"], "bridge": n["bridge"], "vlan": n["tag"], "ip": n["ip"]}
+                for n in guest_nics([{"vmid": _int(r["vmid"]), "name": r.get("name"), "type": r["type"], "config": cfg}])]
+        rows.append({"vmid": _int(r["vmid"]), "name": str(r.get("name") or f"{r['type']}{r['vmid']}")[:80], "type": r["type"], "node": str(r.get("node") or "")[:63],
+                     "status": "template" if _int(r.get("template")) else str(r.get("status") or "unknown"), "cpus": _int(r.get("maxcpu")),
+                     "cpu_pct": round(float(r.get("cpu") or 0) * 100, 1), "mem": _int(r.get("mem")), "maxmem": _int(r.get("maxmem")),
+                     "disk": _int(r.get("maxdisk")), "uptime_s": _int(r.get("uptime")), "tags": str(r.get("tags") or "")[:120], "nics": nics})
+    return sorted(rows, key=lambda g: (g["node"], g["vmid"]))
+
+
 def build_clients(nics):
     return [{"mac": n["mac"], "kind": "wired", "ip": n["ip"], "hostname": n["guest"], "port": f"{n['bridge'] or 'vmbr?'} ({n['type']} {n['vmid']} {n['nic']})",
              "vlan": n["tag"]} for n in nics]
@@ -129,7 +145,7 @@ class Proxmox(Driver):
              "in its password. Optional device vars: port (default 8006), node (default: the node you connected to), verify_tls. Read-only. "
              "Add an SNMP community to the same credential (install snmpd on the host) to get port counters and LLDP neighbors.")
     hints = ("proxmox", "pve-manager", "pve ")
-    capabilities = {"interfaces", "backup", "vlans", "clients"}
+    capabilities = {"interfaces", "backup", "vlans", "clients", "guests"}
     volatile = ()
 
     def caps(self):
@@ -194,6 +210,21 @@ class Proxmox(Driver):
                     cfg = {}
                 out.append({"vmid": vmid, "name": g.get("name"), "type": kind, "status": g.get("status", ""), "config": cfg})
         return out
+
+    def guests(self):
+        """Every VM and container of the cluster (one API call), with NIC details from each guest's config."""
+        res = [r for r in (self._get("/cluster/resources?type=vm") or []) if r.get("type") in ("qemu", "lxc")]
+        if not res:                                                  # standalone node without cluster resources
+            node = self._node()
+            res = [dict(g, type=k, node=node) for k in ("qemu", "lxc") for g in (self._get(f"/nodes/{node}/{k}") or [])]
+        configs = {}
+        for r in res[:MAX_GUESTS]:
+            if NODE.match(str(r.get("node", ""))) and _int(r.get("vmid")):
+                try:
+                    configs[(r["node"], r["type"], _int(r["vmid"]))] = self._get(f"/nodes/{r['node']}/{r['type']}/{_int(r['vmid'])}/config") or {}
+                except DriverError:
+                    pass
+        return build_guests(res, configs)
 
     # --- capabilities ---
     def identify(self):
