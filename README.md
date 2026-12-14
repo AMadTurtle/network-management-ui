@@ -184,3 +184,18 @@ ArubaOS-Switch) usually have LLDP on by default and their enable syntax differs 
 check `lldp ?` on the switch and set the device variable, e.g.
 `{"cli_lldp_lines": {"enable": ["lldp transmit"], "disable": ["no lldp transmit"]}}`. UniFi, OpenWrt, EdgeOS and OPNsense
 are not supported (UniFi has LLDP on by default).
+
+## Network analysis and fixes
+
+**Analysis** page (`GET /api/analysis`) looks for things that throttle the network, from two sources:
+
+- Live interface data: links above 70 % (warning) / 90 % (critical) utilisation, ports accumulating errors or dropping packets,
+  and link-speed mismatches (a port and its LLDP neighbor, when the neighbor is also a NetHub device, running at different speeds).
+- The latest config backup of each device: spanning tree disabled per VLAN, legacy PVST, IGMP snooping off, debug-level console
+  logging, and ports hard-coded to 10/100 or half duplex. Devices without a backup are listed as skipped (run a backup first).
+
+Findings with a known-safe fix show the commands; tick them and **Push selected fixes...** (`POST /api/analysis/fix {ids, dry_run}`).
+Dry run is the default, commands are derived on the server from a fresh analysis (the API never accepts command text), the device
+is backed up first, the config is saved after, and each run is a job + event. Fixes that briefly disrupt traffic (STP mode change,
+link renegotiation) are marked. Automatic fixes exist for Cisco IOS-style syntax only; other platforms get the finding as advice.
+Traffic-based findings (saturation, errors, speed mismatch) are advice only - they need cabling or capacity changes, not a config line.

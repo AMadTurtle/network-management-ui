@@ -13,7 +13,7 @@ from pathlib import Path
 from flask import Flask, Response, jsonify, request, send_from_directory, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from . import __version__, adopt, collect, config, core, crypto, db, drivers, export, lldppush, monitor, notify, vlansync, wifi
+from . import __version__, adopt, analyze, collect, config, core, crypto, db, drivers, export, lldppush, monitor, notify, vlansync, wifi
 
 WEB = Path(__file__).parent / "web"
 CRED_PUBLIC = ("username", "snmp_version", "snmp_user", "snmp_port", "ssh_port", "snmp_level",
@@ -857,6 +857,25 @@ def create_app():
             r["generated_community"] = spec["community"]       # shown once; it is also stored (encrypted) in the credential
         r["generated"] = generated
         return jsonify(r)
+
+    @app.get("/api/analysis")
+    @api()
+    def analysis():
+        """Bottleneck / misconfiguration findings from live port stats and the latest config backups."""
+        ids = [int(x) for x in request.args.get("device_ids", "").split(",") if x.strip().isdigit()]
+        return jsonify(analyze.analyze(ids or None))
+
+    @app.post("/api/analysis/fix")
+    @api()
+    def analysis_fix():
+        """Apply fixes for finding ids: {ids:[...], dry_run (default TRUE)}. Commands are derived server-side, never taken from the client."""
+        d = body()
+        ids = d.get("ids")
+        if not isinstance(ids, list) or not ids or not all(isinstance(x, str) and len(x) < 200 for x in ids):
+            return err("ids must be a non-empty list of finding ids")
+        if len(ids) > 200:
+            return err("max 200 fixes per run")
+        return jsonify(analyze.fix(ids, d.get("dry_run", True) is not False, request.user["username"]))
 
     @app.post("/api/lldp/push")
     @api()
