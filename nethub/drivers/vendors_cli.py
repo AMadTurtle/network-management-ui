@@ -12,6 +12,7 @@ class CiscoIOS(CliDriver):
     notes = "Backup via 'show running-config'; push via config terminal + write memory."
     hints, obj_id_prefix = ("cisco", "nx-os"), "1.3.6.1.4.1.9."
     snmp_ro, snmp_v3 = "RO", True
+    lldp_lines = ("lldp run", "no lldp run")
     volatile = CliDriver.volatile + (r"^! ?Time:", r"^\s*!\s*Last", r"^ntp clock")
 
 
@@ -113,6 +114,7 @@ class ArubaCX(CliDriver):
              "'snmp-server vrf default'; set device var snmp_vrf (e.g. \"mgmt\") if NetHub reaches the switch through another VRF.")
     hints = ("arubaos-cx", "aos-cx", "aruba jl", "aruba cx")
     obj_id_prefix = "1.3.6.1.4.1.47196."
+    lldp_lines = ("lldp", "no lldp")
     paging = ["no page"]
     save_cmd = "write memory"
     snmp_quote = True

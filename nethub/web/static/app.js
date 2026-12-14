@@ -126,6 +126,26 @@ function nbCell(r) {
   return h("span", {}, ...n.flatMap((x, k) => [k ? h("br") : null,
     h("span", { title: [x.proto.toUpperCase(), x.descr, x.chassis].filter(Boolean).join(" · ") }, (x.name || x.chassis || "?") + (x.port ? " (" + x.port + ")" : ""))]));
 }
+async function lldpPushForm(preset) {
+  const devs = (await api("/devices?limit=2000")).items.filter(d => (d.caps || []).includes("lldp_setup"));
+  if (!devs.length) return toast("No device with a CLI driver to push LLDP to", true);
+  const ov = h("div", { class: "modal", onmousedown: e => e.target === ov && ov.remove() }), boxes = devs.map(d => h("input", { type: "checkbox", style: "width:auto", checked: preset ? preset.includes(d.id) : false, "data-id": d.id }));
+  const mode = h("select", {}, h("option", { value: "1" }, "Enable LLDP"), h("option", { value: "0" }, "Disable LLDP")), dry = h("input", { type: "checkbox", checked: true, style: "width:auto" });
+  ov.append(h("div", { class: "box", style: "width:min(620px,100%)" }, h("h3", {}, "Push LLDP configuration"),
+    h("p", { class: "mute" }, "Turns LLDP on (or off) globally over SSH using each device's own login. Cisco IOS and Aruba CX have a built-in command; other CLI switches need the device variable cli_lldp_lines (the dry run tells you). The config is backed up first and saved after."),
+    h("div", { class: "fld" }, h("label", {}, "Action"), mode),
+    h("div", { class: "fld" }, h("label", {}, "Devices"), h("div", { style: "max-height:240px;overflow:auto" }, devs.map((d, i) => h("label", { style: "display:flex;gap:8px;padding:2px 0" }, boxes[i], d.name, h("span", { class: "mute" }, d.vendor || ""))))),
+    h("label", { style: "display:flex;gap:8px;margin:10px 0" }, dry, "Dry run (show the commands, change nothing)"),
+    h("div", { class: "bar", style: "justify-content:flex-end;margin:0" }, h("button", { onclick: () => ov.remove() }, "Cancel"),
+      h("button", { class: "pri", onclick: guard(async () => {
+        const ids = boxes.filter(b => b.checked).map(b => +b.dataset.id);
+        if (!ids.length) return toast("Tick at least one device", true);
+        const r = await api("/lldp/push", "POST", { device_ids: ids, enable: mode.value === "1", dry_run: dry.checked });
+        ov.remove(); adoptResults(r); if (!r.dry_run) route();
+      }) }, "Run"))));
+  document.body.append(ov);
+}
+
 function adoptResults(r) {
   const close = () => ov.remove(), cls = s => s === "ok" ? "up" : s === "dry" ? "info" : s === "unverified" ? "warning" : "down";
   const ov = h("div", { class: "modal", onmousedown: e => e.target === ov && close() }, h("div", { class: "box", style: "width:min(780px,100%)" },
@@ -233,6 +253,7 @@ views.device = async (el, id) => {
     h("div", { class: "bar" }, h("h1", { style: "margin:0" }, dot(d.status), d.name), pill(d.status, d.status), h("span", { class: "mono mute" }, d.host), h("span", { class: "sp" }),
       act("Poll now", async () => { await api(`/devices/${id}/poll`, "POST"); toast("Polled"); route(); }),
       d.caps.includes("snmp_setup") && act("Enable SNMP…", async () => adoptForm({ ids: [id] })),
+      d.caps.includes("lldp_setup") && act("Push LLDP…", async () => lldpPushForm([id])),
       d.caps.includes("backup") && act("Backup config", async () => { const r = await api(`/devices/${id}/backup`, "POST"); toast(r.changed ? "New backup stored" : "No change since last backup"); route(); }),
       d.caps.includes("inventory") && act("Import adopted devices", async () => { const r = await api(`/devices/${id}/inventory-import`, "POST"); toast(`Imported ${r.imported} new, converted ${r.updated || 0} existing (of ${r.total})`); }),
       act("Edit", async () => deviceForm(d, drv, creds, groups)), act("Delete", async () => confirmBox(`Delete ${d.name} and its history?`, guard(async () => { await api("/devices/" + id, "DELETE"); go("devices"); })), "dng")),
@@ -557,7 +578,7 @@ views.interfaces = async el => {
   el.append(h("h1", {}, "Interfaces"), h("div", { class: "sub" }, `${total} interface${total == 1 ? "" : "s"} on ${r.devices.length} device${r.devices.length == 1 ? "" : "s"}: ${up} up, ${down} down (enabled but no link). Updated every poll.`),
     h("div", { class: "bar" }, h("input", { type: "search", placeholder: "Search port or description…", value: f.q, oninput: e => { f.q = e.target.value; draw(); } }),
       h("select", { onchange: e => { f.show = e.target.value; draw(); } }, [["all", "All ports"], ["up", "Link up"], ["down", "Down (enabled, no link)"], ["errors", "With new errors"], ["disabled", "Admin disabled"]].map(([v, l]) => h("option", { value: v, selected: f.show === v }, l))),
-      h("span", { class: "sp" }), h("button", { onclick: () => { S.ifall = !S.ifall; if (!S.ifall) { open.clear(); S.ifopen = []; } draw(); } }, "Expand / collapse all"), h("button", { onclick: csv }, "Export CSV")), box);
+      h("span", { class: "sp" }), h("button", { onclick: () => { S.ifall = !S.ifall; if (!S.ifall) { open.clear(); S.ifopen = []; } draw(); } }, "Expand / collapse all"), h("button", { onclick: csv }, "Export CSV"), S.user.role === "admin" && h("button", { onclick: () => lldpPushForm() }, "Push LLDP config…")), box);
   draw();
 };
 

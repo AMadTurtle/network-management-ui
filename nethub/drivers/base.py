@@ -14,7 +14,7 @@ class Driver:
     vendor = "Generic"
     label = "Base"
     notes = ""
-    capabilities = set()      # subset of: snmp, interfaces, backup, push, inventory, vlans, clients, snmp_setup
+    capabilities = set()      # subset of: snmp, interfaces, backup, push, inventory, vlans, clients, snmp_setup, lldp_setup
     hints = ()                # lowercase substrings of sysDescr used for auto-detect
     obj_id_prefix = ""        # sysObjectID enterprise prefix (without leading dot)
 
@@ -98,6 +98,13 @@ class Driver:
 
     def snmp_apply(self, spec, save=True):
         return self.push(self.snmp_plan(spec), save=save)
+
+    def lldp_plan(self, enable=True):
+        """Config lines that switch LLDP on (or off) globally, for the dry-run preview. Raise DriverError if unsupported."""
+        raise DriverError(f"{self.label}: pushing LLDP settings is not supported")
+
+    def lldp_apply(self, enable=True, save=True):
+        return self.push(self.lldp_plan(enable), save=save)
 
     def get_config(self):
         raise DriverError(f"{self.label}: config backup not supported")

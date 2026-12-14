@@ -244,7 +244,7 @@ class CliSession:
 class CliDriver(Driver):
     """Base for Cisco-style shells. Every command below can be overridden per device through
     device vars (e.g. {"cli_save_cmd": "copy running-config startup-config"})."""
-    capabilities = {"snmp", "interfaces", "backup", "push", "vlans", "clients", "snmp_setup", "neighbors"}
+    capabilities = {"snmp", "interfaces", "backup", "push", "vlans", "clients", "snmp_setup", "neighbors", "lldp_setup"}
     snmp_ro = "ro"          # keyword for a read-only community
     snmp_quote = False      # FASTPATH-style CLIs want quotes around free text
     snmp_v3 = False         # v3 user/group syntax is only implemented for IOS-style CLIs
@@ -287,6 +287,24 @@ class CliDriver(Driver):
 
     def vlan_rename(self, vid, name):
         return self.push(self.vlan_rename_lines(vid, name), save=True)
+
+    lldp_lines = None            # (enable line, disable line); None = no safe default, set device var cli_lldp_lines
+
+    def lldp_plan(self, enable=True):
+        custom = self.vars.get("cli_lldp_lines")           # per-device override: {"enable": [...], "disable": [...]} or a list for enable
+        if custom:
+            if isinstance(custom, dict):
+                custom = custom.get("enable" if enable else "disable")
+            if not isinstance(custom, list) or not custom:
+                raise DriverError("cli_lldp_lines must be a list of command strings (or {\"enable\": [...], \"disable\": [...]})")
+            return [str(c) for c in custom]
+        if not self.lldp_lines:
+            raise DriverError(f"{self.label}: no built-in LLDP command for this firmware (LLDP is usually already on by default). "
+                              'Set device var cli_lldp_lines, e.g. {"enable": ["lldp transmit"], "disable": ["no lldp transmit"]}, after checking "lldp ?" on the switch.')
+        return [self.lldp_lines[0 if enable else 1]]
+
+    def lldp_apply(self, enable=True, save=True):
+        return self.push(self.lldp_plan(enable), save=save)
 
     def snmp_plan(self, spec):
         custom = self.vars.get("cli_snmp_lines")        # per-device override for unusual firmware

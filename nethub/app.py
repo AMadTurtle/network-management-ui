@@ -13,7 +13,7 @@ from pathlib import Path
 from flask import Flask, Response, jsonify, request, send_from_directory, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from . import __version__, adopt, collect, config, core, crypto, db, drivers, export, monitor, notify, vlansync, wifi
+from . import __version__, adopt, collect, config, core, crypto, db, drivers, export, lldppush, monitor, notify, vlansync, wifi
 
 WEB = Path(__file__).parent / "web"
 CRED_PUBLIC = ("username", "snmp_version", "snmp_user", "snmp_port", "ssh_port", "snmp_level",
@@ -857,6 +857,21 @@ def create_app():
             r["generated_community"] = spec["community"]       # shown once; it is also stored (encrypted) in the credential
         r["generated"] = generated
         return jsonify(r)
+
+    @app.post("/api/lldp/push")
+    @api()
+    def lldp_push():
+        """Turn LLDP on/off on devices: {device_ids:[...], enable (default true), dry_run (default TRUE)}"""
+        d = body()
+        try:
+            ids = [int(x) for x in d.get("device_ids", [])]
+        except (TypeError, ValueError):
+            return err("device_ids must be numbers")
+        if not ids:
+            return err("no devices selected")
+        if len(ids) > 100:
+            return err("max 100 devices per run")
+        return jsonify(lldppush.run(ids, d.get("enable", True) is not False, d.get("dry_run", True) is not False, request.user["username"]))
 
     @app.post("/api/devices/bulk")
     @api()

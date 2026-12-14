@@ -11,7 +11,7 @@ from .base import Driver, DriverError
 class Demo(Driver):
     key, vendor, label = "demo", "Demo", "Simulated device"
     notes = "Generates fake counters, errors and a fake config. Safe for trying out the panel."
-    capabilities = {"snmp", "interfaces", "backup", "push", "vlans", "clients", "snmp_setup", "wifi", "wan", "neighbors"}
+    capabilities = {"snmp", "interfaces", "backup", "push", "vlans", "clients", "snmp_setup", "wifi", "wan", "neighbors", "lldp_setup"}
     _cfg = {}
 
     def _rng(self):
@@ -101,6 +101,11 @@ class Demo(Driver):
 
     def vlan_rename_lines(self, vid, name):
         return [f"vlan {vid}", f"name {name}"]
+
+    def lldp_plan(self, enable=True):
+        if "nolldp" in self.dev["name"]:
+            return super().lldp_plan(enable)
+        return ["lldp run" if enable else "no lldp run"]
 
     snmp_on = {}                         # device id -> community, for tests and demos
 

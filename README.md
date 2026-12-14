@@ -172,3 +172,15 @@ custom fields (`cf_snmp_*`) on devices:
 
 Secrets (communities, v3 passphrases) are **not** exported unless an admin ticks "Include secrets"; that export is logged as a
 warning event. Cells that start with `= + - @` are prefixed with `'` so spreadsheets cannot run them as formulas.
+
+### Pushing LLDP configuration
+
+Interfaces page -> **Push LLDP config...** (or a device's **Push LLDP...** action, or `POST /api/lldp/push`
+`{device_ids, enable, dry_run}`) turns LLDP on or off globally over SSH. Dry run is the default; a real run backs the
+config up first, saves it afterwards, and is recorded as a job and event.
+
+Built-in commands: Cisco IOS `lldp run`, Aruba AOS-CX `lldp`. Other CLI switches (Delta, Quanta, Netgear, EdgeSwitch,
+ArubaOS-Switch) usually have LLDP on by default and their enable syntax differs per firmware, so NetHub does not guess:
+check `lldp ?` on the switch and set the device variable, e.g.
+`{"cli_lldp_lines": {"enable": ["lldp transmit"], "disable": ["no lldp transmit"]}}`. UniFi, OpenWrt, EdgeOS and OPNsense
+are not supported (UniFi has LLDP on by default).
