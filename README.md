@@ -214,3 +214,11 @@ Driver `proxmox` (read-only, HTTPS API on port 8006). Create an API token (Datac
 - **Alerts**: a cluster node going offline or the cluster losing quorum.
 
 Not verified against a real Proxmox host (tested against the documented API shapes with mocked replies). No configuration push.
+
+## APC UPS
+
+Driver `apc` (SNMP only, read-only) for APC / Schneider UPS units with a Network Management Card (PowerNet-MIB). Enable SNMP on the card,
+assign an SNMP credential, and NetHub shows model, firmware, battery charge, runtime and load in the device description and alerts on:
+running on battery, low battery, battery needs replacing, output off, bypass mode, runtime under 10 min, charge under 50 %, load at 80 %+.
+Thresholds can be changed per device with the variables `apc_runtime_warn`, `apc_capacity_warn`, `apc_load_warn`. APC PDUs and cooling units are
+monitored for reachability and interfaces only (their outlet and phase readings are not read). Tested with mocked SNMP replies, not a real UPS.
