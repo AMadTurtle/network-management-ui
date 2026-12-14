@@ -199,3 +199,9 @@ Dry run is the default, commands are derived on the server from a fresh analysis
 is backed up first, the config is saved after, and each run is a job + event. Fixes that briefly disrupt traffic (STP mode change,
 link renegotiation) are marked. Automatic fixes exist for Cisco IOS-style syntax only; other platforms get the finding as advice.
 Traffic-based findings (saturation, errors, speed mismatch) are advice only - they need cabling or capacity changes, not a config line.
+
+## Extending with your own Claude
+
+Fork the repo and use Claude Code locally (`CLAUDE.md` and the `/add-driver` and `/add-feature` commands are included) or put your own
+`ANTHROPIC_API_KEY` in your fork's secrets and comment `@claude ...` on an issue. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Latest installer: `install.sh` in the repo root (rebuilt with `./build-installer.sh` -> `dist/install.sh`).
